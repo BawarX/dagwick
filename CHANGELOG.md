@@ -18,6 +18,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Findings on pull requests and in code scanning** (#103). `dagwick check`
+  has a new `--format` option:
+  - `--format github` prints GitHub Actions annotations, so problems show
+    inline on the pull request with no setup.
+  - `--format sarif` prints SARIF 2.1.0 for `github/codeql-action/upload-sarif`,
+    so problems show under Security → Code scanning, one rule per rule code.
+  - Both point at the file, line and column, and respect `# noqa`.
+  - `--format json` is the same as `--json`, which stays.
+  - No new dependency. `docs/linting.md` has a workflow for each.
 - **New Year no longer looks like Dagwick's birthday.** On its dates the
   banner's Wick wears a black top hat with a gold band instead of a party hat,
   a gold clock at midnight stands next to the candle, the sign is 🥂, and gold

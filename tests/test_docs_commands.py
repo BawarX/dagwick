@@ -53,6 +53,8 @@ def test_the_docs_show_commands():
 @pytest.mark.parametrize(("doc", "line"), documented_commands())
 def test_documented_command_is_valid(doc, line):
     argv = shlex.split(line, comments=True)
+    if ">" in argv:  # shell redirection, e.g. `> dagwick.sarif`, is not part of the command
+        argv = argv[: argv.index(">")]
     build_parser().parse_args(argv[1:])  # argparse exits on an invalid command line
 
 
