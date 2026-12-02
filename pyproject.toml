@@ -88,7 +88,12 @@ testpaths = ["tests"]
 addopts = "--cov=dagwick --cov-report=term-missing --cov-fail-under=70"
 # Any warning (deprecations included) fails the test run. Silence one only in
 # the test that triggers it on purpose, with a comment saying why.
-filterwarnings = ["error"]
+filterwarnings = [
+  "error",
+  # anyio's pytest plugin (pulled in by Airflow) still imports this old name;
+  # newer pytest warns about it while loading plugins, before any test runs.
+  "ignore:_pytest.python.CallSpec2 has been renamed:DeprecationWarning",
+]
 
 [tool.coverage.run]
 branch = true

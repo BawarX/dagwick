@@ -241,7 +241,7 @@ def test_no_output_format_shows_the_value_of_a_secret(tmp_path, monkeypatch, fmt
         )
     )
     monkeypatch.chdir(tmp_path)
-    code, out = run("check", ".", "--format", fmt)
+    _code, out = run("check", ".", "--format", fmt)
     assert "AWS access key id" in out  # the problem is reported ...
     assert fake_key not in out  # ... but never its value
 
