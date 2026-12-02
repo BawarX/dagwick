@@ -298,11 +298,15 @@ def _score_by_id(
         run_seconds = _typical_runs([dag_id]).get(dag_id)
     default_deferrable = _default_deferrable()
     scoring = settings.scoring()
-    key = (
-        f"{dag_hash}:{dags_in_file}:{source_hash}:{parse_band}:"
-        f"{_sensor_band(sensor_runs)}:{_run_band(run_seconds)}:{int(default_deferrable)}:"
-        f"{scoring.key}"
-    )
+
+    def cache_key() -> str:
+        return (
+            f"{dag_hash}:{dags_in_file}:{source_hash}:{parse_band}:"
+            f"{_sensor_band(sensor_runs)}:{_run_band(run_seconds)}:{int(default_deferrable)}:"
+            f"{scoring.key}"
+        )
+
+    key = cache_key()
     cached = _cache.get(dag_id, key)
     if cached is not None:
         return cached
@@ -311,9 +315,17 @@ def _score_by_id(
         if sdm is None:
             return None
         if sdm.dag_hash != dag_hash:
-            # A new version landed between the two reads: score it on the next request.
+            # A new version landed between the two reads. Its sensors may differ, so
+            # read them from the version that is scored; caching the new hash with the
+            # old version's sensors would keep a wrong score until the code changes again.
             dag_hash = sdm.dag_hash
-            key = f"{dag_hash}:{key.split(':', 1)[1]}"
+            sensors = sensor_task_ids(getattr(sdm, "data", None))
+            _cache.put_sensors(dag_id, dag_hash, sensors)
+            sensor_runs = _sensor_runs(dag_id, sensors) if sensors else {}
+            key = cache_key()
+            cached = _cache.get(dag_id, key)
+            if cached is not None:
+                return cached
     context = Context(
         dags_in_file=dags_in_file,
         source=_source(dag_id) if source_hash else None,

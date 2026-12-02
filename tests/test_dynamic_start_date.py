@@ -13,7 +13,7 @@ import pytest
 from conftest import roundtrip
 
 from dagwick import Context, Status
-from dagwick.checks._source import moving_start_dates, parse
+from dagwick.checks._source import dag_span, moving_start_dates, parse
 from dagwick.checks.reliability import dynamic_start_date
 from dagwick.core import score_dag
 
@@ -205,6 +205,88 @@ def test_variables_that_refer_to_each_other_do_not_loop():
         DAG("a", start_date=START, default_args=A)
         """
     assert found(source) == []
+
+
+def test_a_local_variable_in_a_task_does_not_stand_in_for_the_dags_variable():
+    source = """\
+        start = pendulum.datetime(2026, 1, 1)
+
+        def stamp():
+            start = datetime.now()  # runs in the task, not at parse time
+            return start
+
+        DAG("a", start_date=start)
+        """
+    assert found(source) == []
+
+
+def test_a_dag_factory_still_follows_its_local_variables():
+    source = """\
+        def make_dag(dag_id):
+            start = timezone.utcnow()
+            return DAG(dag_id, start_date=start)
+        """
+    assert found(source) == [(3, "start (timezone.utcnow() on line 2)")]
+
+
+def test_a_decorator_argument_resolves_in_the_enclosing_scope():
+    source = """\
+        START = datetime.now()
+
+        @task(start_date=START)
+        def t():
+            START = 1
+        """
+    assert found(source) == [(3, "START (datetime.now() on line 1)")]
+
+
+MULTI_DAG = """\
+    default_args = {"owner": "x"}
+    late = {"start_date": days_ago(1)}
+
+    with DAG("fixed", start_date=pendulum.datetime(2026, 1, 1), default_args=default_args):
+        EmptyOperator(task_id="load")
+
+    with DAG("moving", default_args=late):
+        EmptyOperator(task_id="load", start_date=datetime.now())
+
+    @dag(dag_id="decorated", start_date=pendulum.today())
+    def decorated():
+        pass
+    """
+
+
+def test_in_a_file_with_several_dags_only_this_dags_start_dates_count():
+    tree = parse("from airflow.sdk import dag\n" + dedent(MULTI_DAG))
+    in_file = moving_start_dates(tree)
+    assert len(in_file) == 3  # the whole file
+
+    assert moving_start_dates(tree, dag_span(tree, "fixed")) == []
+    assert moving_start_dates(tree, dag_span(tree, "moving")) == [
+        (3, "days_ago()"),
+        (9, "datetime.now()"),
+    ]
+    assert moving_start_dates(tree, dag_span(tree, "decorated")) == [(11, "pendulum.today()")]
+
+
+def test_the_check_judges_each_dag_in_a_shared_file_on_its_own():
+    from types import SimpleNamespace
+
+    source = dedent(MULTI_DAG)
+
+    def judge(dag_id):
+        dag = SimpleNamespace(dag_id=dag_id, start_date=datetime(2026, 1, 1), tasks=[])
+        return dynamic_start_date(dag, Context(source=source, dags_in_file=3)).status
+
+    assert judge("fixed") == Status.PASS
+    assert judge("moving") == Status.FAIL
+
+
+def test_dag_span_is_the_whole_file_for_one_dag_or_an_unknown_one():
+    one = parse('with DAG("only", start_date=datetime.now()):\n    pass\n')
+    assert dag_span(one, "only") is None
+    tree = parse(dedent(MULTI_DAG))
+    assert dag_span(tree, "made_by_a_factory") is None
 
 
 # --- on serialized DAGs ------------------------------------------------------

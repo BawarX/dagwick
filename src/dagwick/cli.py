@@ -133,17 +133,46 @@ def fixable_hint(check_id: str) -> str:
     return " [dagwick fix]" if fixer.safe else " [dagwick fix --unsafe-fixes]"
 
 
+# Folders that hold installed or generated code, never DAGs: `dagwick fix --write .`
+# must not rewrite a virtualenv's packages (Airflow's own example DAGs among them).
+SKIPPED_FOLDERS = frozenset(
+    {
+        "__pycache__",
+        "site-packages",
+        "dist-packages",
+        "node_modules",
+        "venv",
+        "env",
+        "build",
+        "dist",
+    }
+)
+
+
+def _skipped_folder(folder: Path) -> bool:
+    return (
+        folder.name.startswith(".")
+        or folder.name in SKIPPED_FOLDERS
+        or (folder / "pyvenv.cfg").exists()  # a virtualenv, whatever it is called
+    )
+
+
 def python_files(paths: Sequence[Path]) -> list[Path]:
-    """The .py files in ``paths``, skipping hidden folders and __pycache__."""
+    """The .py files in ``paths``.
+
+    Inside a folder it skips hidden folders, ``__pycache__``, virtualenvs and package
+    or build folders (``SKIPPED_FOLDERS``). A path given on the command line is used
+    as it is.
+    """
     found: list[Path] = []
     for path in paths:
         if path.is_file():
             found.append(path)
             continue
-        for file in sorted(path.rglob("*.py")):
-            parts = file.relative_to(path).parts
-            if not any(p.startswith(".") or p == "__pycache__" for p in parts):
-                found.append(file)
+        for root, folders, files in os.walk(path):
+            here = Path(root)
+            folders[:] = sorted(f for f in folders if not _skipped_folder(here / f))
+            found.extend(here / f for f in sorted(files) if f.endswith(".py"))
     return found
 
 
