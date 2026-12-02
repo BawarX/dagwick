@@ -6,7 +6,18 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from dagwick.health import STRIP_RUNS, describe, duration_text, run_strip, summarise, verdict
+from dagwick.health import (
+    STRIP_RUNS,
+    FailingTask,
+    Freshness,
+    describe,
+    duration_text,
+    estimate_freshness,
+    failing_tasks,
+    run_strip,
+    summarise,
+    verdict,
+)
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 
@@ -37,11 +48,12 @@ def daily(states, minutes=12, tasks=None, first_hours_ago=2):
     ]
 
 
-def judge(runs, retried=0, finished=100):
+def judge(runs, retried=0, finished=100, **inputs):
     return verdict(
         runs,
         summarise([(r["state"], r["start"], r["end"]) for r in runs], finished, retried, NOW),
         NOW,
+        **inputs,
     )
 
 
@@ -251,3 +263,64 @@ def test_dag_health_finds_the_first_failed_task_of_each_failed_run(monkeypatch):
     assert [s["run_id"] for s in h["strip"]] == ["r1", "r2", "r3"]
     assert h["verdict"]["kind"] == "broken"
     assert h["tasks_retried"] == 1 and h["runs"] == 3
+
+
+# The inputs that #149 (freshness) and #148 (failing tasks) are meant to provide.
+
+
+def test_stale_from_a_freshness_input():
+    fresh = Freshness(NOW - timedelta(days=3), 86400, stale=True, missed_runs=2)
+    v = judge(daily("s" * 10), freshness=fresh)  # the runs alone look fine
+    assert v["text"] == "last success 3 days ago; it usually runs daily."
+
+
+def test_a_freshness_input_that_is_not_stale_wins_over_the_estimate():
+    fresh = Freshness(NOW - timedelta(days=3), 7 * 86400, stale=False)
+    assert judge(daily("s" * 10, first_hours_ago=72), freshness=fresh)["kind"] == "healthy"
+
+
+def test_no_schedule_is_never_stale():
+    fresh = Freshness(NOW - timedelta(days=20), None, stale=True, no_schedule_reason="manual only")
+    assert judge(daily("s" * 5), freshness=fresh)["kind"] == "healthy"
+
+
+def test_stale_without_a_known_interval_leaves_out_how_often():
+    fresh = Freshness(NOW - timedelta(days=3), None, stale=True)
+    assert judge(daily("s" * 5), freshness=fresh)["text"] == "last success 3 days ago."
+
+
+def test_estimate_freshness_counts_missed_runs():
+    fresh = estimate_freshness(daily("s" * 10, first_hours_ago=72), NOW)
+    assert fresh.stale is True and fresh.expected_interval_seconds == 86400
+    assert fresh.missed_runs == 2 and fresh.last_success == NOW - timedelta(hours=72)
+    assert estimate_freshness(daily("ss"), NOW) == Freshness(NOW - timedelta(hours=2), None, False)
+
+
+def test_flaky_from_a_failing_task_input():
+    runs = daily("sssfs" * 6)
+    for r in runs:
+        r.pop("failed_task")  # #148 provides the tasks, not the runs
+    failing = [FailingTask("extract_api", 5, 5 / 6, log_url="http://x/log")]
+    v = judge(runs, failing=failing)
+    assert v["text"] == (
+        "fails about 1 run in 5, almost always in `extract_api`, and recovers on the next run."
+    )
+
+
+def test_broken_names_the_task_from_the_input_when_runs_have_none():
+    runs = daily("fff" + "s" * 5)
+    for r in runs:
+        r["failed_task"] = None
+    failing = [
+        FailingTask("old_task", 9, 0.6, latest_run_id="elsewhere"),
+        FailingTask("load_orders", 3, 1.0, latest_run_id=runs[0]["run_id"]),
+    ]
+    assert judge(runs, failing=failing)["text"] == "the last 3 runs failed in `load_orders`."
+
+
+def test_failing_tasks_stand_in():
+    runs = daily("fsff", tasks={0: "a", 2: "a", 3: "b"})
+    assert failing_tasks(runs) == [
+        FailingTask("a", 2, 2 / 3, latest_run_id=runs[0]["run_id"]),
+        FailingTask("b", 1, 1 / 3, latest_run_id=runs[3]["run_id"]),
+    ]
