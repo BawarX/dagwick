@@ -204,6 +204,39 @@ def test_score_by_id_scores_the_version_it_loaded_when_one_lands_mid_request(mon
     assert keys and keys[0].startswith("h2:2:")
 
 
+def test_score_by_id_reads_the_sensors_of_a_version_that_lands_mid_request(monkeypatch, shining):
+    # The hash is read as h1 (whose sensors are remembered), then h2 is loaded. The score
+    # must use h2's sensors, or the stale score would be cached under h2 for good.
+    from types import SimpleNamespace
+
+    from airflow.models import serialized_dag
+
+    from dagwick import api
+
+    fake = SimpleNamespace(dag_hash="h1", dag=shining, data={"v": 1})
+    monkeypatch.setattr(serialized_dag.SerializedDagModel, "get", lambda dag_id: fake)
+    monkeypatch.setattr(api, "_cache", api._ScoreCache())
+    monkeypatch.setattr(api, "_latest_dag_hash", lambda dag_id: "h1")
+    monkeypatch.setattr(
+        api, "sensor_task_ids", lambda data: ("wait_b",) if data == {"v": 2} else None
+    )
+    scored_with = []
+    real_score = api.score_dag
+    monkeypatch.setattr(
+        api,
+        "score_dag",
+        lambda dag, context, scoring: (
+            scored_with.append(context.sensor_tasks) or real_score(dag, context, scoring)
+        ),
+    )
+    monkeypatch.setattr(api, "_sensor_runs", lambda dag_id, sensors: {})
+    api._score_by_id("demo", 1, (None, None))  # remembers h1: no sensors
+    fake.dag_hash, fake.data = "h2", {"v": 2}  # lands after the hash read
+    api._score_by_id("demo", 2, (None, None))
+    assert scored_with == [None, ("wait_b",)]
+    assert api._cache.sensors("demo", "h2") == ("wait_b",)
+
+
 def test_latest_dag_hash_is_none_when_the_database_fails(monkeypatch):
     from airflow.utils import session as airflow_session
 
