@@ -53,6 +53,26 @@ export interface RunHealth {
   last_state: string | null;
   last_end: string | null;
   truncated: boolean;
+  earlier_median_seconds: number | null;
+  verdict: Verdict;
+  strip: StripRun[];
+}
+
+export type VerdictKind = "not_enough" | "healthy" | "flaky" | "broken" | "stale" | "failed" | "slower";
+
+/** One line that says what the run health numbers mean; task names are in `backticks`. */
+export interface Verdict {
+  kind: VerdictKind;
+  label: string;
+  text: string;
+}
+
+/** One square of the run strip: a finished run in the window, oldest first. */
+export interface StripRun {
+  run_id: string;
+  state: string;
+  end: string | null;
+  failed_task: string | null;
 }
 
 export interface FleetHealth {
