@@ -21,13 +21,14 @@ import ast
 import re
 import tokenize
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import StringIO
 from typing import Any
 
 FAILED = ("fail", "warn")
 LINE_ITEM = re.compile(r"^line (\d+)(?::\s*(.*))?$")
-LINE_NUMBER = re.compile(r"line \d+")
+# Where an item is ("line 12", "on line 5"), not what it is about.
+LINE_REFERENCE = re.compile(r"\s*\b(?:on )?line \d+")
 NOQA = re.compile(r"#\s*noqa(?::\s*(?P<codes>[\w\s,]+))?", re.IGNORECASE)
 
 # How one item of a finding reads as a problem, per built-in check.
@@ -76,9 +77,13 @@ class Diagnostic:
     check_id: str = ""
     dag_id: str = ""
     fix: str = ""  # "safe", "unsafe" or "" when dagwick fix can't fix it
-    # What the problem is about, stable across runs: a task_id, the text of the source
-    # line, or "" for the DAG as a whole. Never measured values or line numbers.
+    # What the problem is about, stable across runs: a task_id, the finding's item
+    # without its line numbers, or "" for the DAG as a whole. Never measured values,
+    # line numbers or source code: a line of code can hold a secret.
     subject: str = ""
+    # The finding's item as the check wrote it ("" for the DAG as a whole), so a
+    # problem can be shown as the check reported it. Not compared.
+    item: str = field(default="", compare=False)
 
 
 Position = tuple[int, int]  # 1-based line and column
@@ -171,10 +176,6 @@ class Locator:
         col = len(line.encode("utf-8")[: node.col_offset].decode("utf-8", errors="ignore"))
         return node.lineno, col + 1
 
-    def line_text(self, lineno: int) -> str:
-        """The line's code without surrounding whitespace; "" when it is unknown."""
-        return self.lines[lineno - 1].strip() if 0 < lineno <= len(self.lines) else ""
-
     def line_start(self, lineno: int) -> Position:
         line = self.lines[lineno - 1] if 0 < lineno <= len(self.lines) else ""
         return lineno, len(line) - len(line.lstrip()) + 1
@@ -264,7 +265,7 @@ def diagnostics(report: dict[str, Any], loc: Locator, fixable: dict[str, str]) -
                 line, col = loc.line_start(int(m.group(1)))
                 detail = m.group(2) or ""
                 message = f"{problem}: {detail}" if detail else c["message"]
-                subject = loc.line_text(line) or LINE_NUMBER.sub("line", detail)
+                subject = LINE_REFERENCE.sub("", detail).strip()
             elif check_id == "naming" and item == dag_id:
                 line, col = loc.dag(dag_id)
                 message = f"{problem}: dag_id `{item}`"
@@ -278,7 +279,11 @@ def diagnostics(report: dict[str, Any], loc: Locator, fixable: dict[str, str]) -
                 line, col = loc.task(item, dag_id)
                 message = f"{problem}: `{item}`"
                 subject = item
-            found.append(Diagnostic(line=line, col=col, message=message, subject=subject, **common))
+            found.append(
+                Diagnostic(
+                    line=line, col=col, message=message, subject=subject, item=item, **common
+                )
+            )
     return found
 
 

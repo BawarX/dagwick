@@ -124,6 +124,13 @@ function Report({ report }: { report: ScoreReport }) {
             <Chip status="warn" n={report.counts.warn} label="to improve" />
             <Chip status="fail" n={report.counts.fail} label="failing" />
             {report.counts.ack > 0 && <Chip status="ack" n={report.counts.ack} label="acknowledged" />}
+            {(report.expired_acks ?? 0) > 0 && (
+              <Chip
+                status="warn"
+                n={report.expired_acks ?? 0}
+                label={report.expired_acks === 1 ? "ack expired" : "acks expired"}
+              />
+            )}
           </div>
         </div>
         <div className="dagwick-hero-side">
@@ -240,7 +247,9 @@ function CheckRow({ check, open, onToggle }: { check: CheckResult; open: boolean
         <div className="dagwick-check-msg">{check.message}</div>
         {check.ack_reason && (
           <div className="dagwick-ack">
-            <span className="dagwick-ack-label">Acknowledged</span>
+            <span className="dagwick-ack-label">
+              {check.ack_until ? `Acknowledged until ${check.ack_until}` : "Acknowledged"}
+            </span>
             {check.ack_reason}
           </div>
         )}

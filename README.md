@@ -79,13 +79,14 @@ like values written in the DAG file.
   never shown), a `start_date` that moves on every parse, and sensors that
   hold a worker slot while they wait.
 - **Run health** next to the score: success rate, retries, typical run time
-  and its trend over the last 30 days. It never changes the score.
+  and its trend over the last 30 days, and whether the data is fresh (the last
+  success against the schedule, and missed runs). It never changes the score.
 - **Score history:** the score of each of the last 20 versions of a DAG, and
   which checks started or stopped passing at each step.
 - **A fleet page** that grades all the DAGs you can see and shows the most
   common issues. **Download CSV** saves the DAGs shown (dag_id, owners, tags,
-  score, grade, failing and warning checks, runs and success rate over 30
-  days). The file is built in your browser from what you are allowed to see.
+  score, grade, failing and warning checks, expired acks, runs and success
+  rate over 30 days). The file is built in your browser from what you are allowed to see.
   To put the same data in a dashboard, see
   [Fleet data in a dashboard](https://github.com/dagwick/dagwick/blob/main/docs/dashboards.md).
 - **`dagwick check`, `dagwick fix` and pre-commit hooks** to lint and fix DAG
@@ -131,6 +132,14 @@ comment.
 - Put the comment anywhere in the file. It applies to every DAG in that file.
 - One comment can name several checks: `# dagwick: ack retries, catchup -- <reason>`.
 - The reason after `--` is required. Without it the comment is ignored.
+- To stop an ack from becoming permanent, end the reason with a date:
+  `# dagwick: ack retries -- waiting on idempotent loader, until 2027-03-01`.
+  The ack counts through that day. After it, the check counts toward the score
+  again, the DAG tab and `dagwick check` say "ack expired on 2027-03-01", and
+  the fleet page and its CSV count the expired acks. Fix the check, or move the
+  date if the reason still holds. Without a date, the ack never expires.
+- The date must be written `YYYY-MM-DD`. A date Dagwick can't read is shown as
+  a warning on the check, and that ack has no end date until you correct it.
 - Dagwick reads the comment from the DAG's source code; it never runs the file.
 
 **Checks you can acknowledge** (use the id in the comment):
@@ -174,6 +183,9 @@ dagwick explain retries             # why a check exists, with bad and good code
   to their new path, and with `--unsafe-fixes` adds missing retries. Without
   `--write` it only shows the diff.
 - `dagwick explain` needs neither Airflow nor your DAGs.
+- In a repository with many DAGs, `dagwick check dags/ --write-baseline
+  dagwick-baseline.json` records today's problems, and `--baseline
+  dagwick-baseline.json` then fails only on new ones.
 
 pre-commit:
 

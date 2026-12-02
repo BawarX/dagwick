@@ -18,6 +18,30 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Adopt Dagwick in a repository that already has problems** (#104).
+  `dagwick check --write-baseline dagwick-baseline.json` records the problems
+  found today, and `dagwick check --baseline dagwick-baseline.json` then shows
+  and fails on only the problems that are not in it.
+  - A problem is matched by its DAG, its check and what it is about (a task,
+    an import, the kind of secret), never by line number, so editing a DAG
+    file doesn't break the baseline.
+  - Fixed problems are listed as "can be removed from the baseline", so it
+    only shrinks. `--write-baseline` updates only the DAGs it checks, so it is
+    safe to run on one file.
+  - The file is sorted JSON with one problem per line, so changes to it are
+    easy to review.
+  - It works with every `--format` and with the `dagwick` pre-commit hook
+    (`args: [--baseline, dagwick-baseline.json]`). A new fuzz target feeds the
+    reader random files. See "Adopt it in an existing repository" in
+    `docs/linting.md`.
+- **Acks that expire** (#106). An ack comment can end on a date:
+  `# dagwick: ack retries -- waiting on idempotent loader, until 2027-03-01`.
+  After that day the check counts again, and the DAG tab and `dagwick check`
+  say "ack expired on 2027-03-01". The fleet page and the API count expired
+  acks (`expired_acks`), and the fleet CSV has a new `expired_acks` column
+  after `warning_checks`. `dagwick fix` no longer skips a check whose ack has
+  expired. Acks without a date work as before; a date that can't be read is
+  shown as a warning, and that ack does not expire.
 - **A Newroz theme for all of Airflow** (19–23 March), drawn behind Airflow's
   page so it never covers text or buttons. Bonfires flicker on mountains drawn
   as fine lines along the bottom, sparks and glowing embers drift up across the
@@ -36,6 +60,15 @@ All notable changes to this project are documented here. The format follows
   branches of plum blossom reach in from the bottom corners. Drawn behind
   Airflow's page, it shows by itself on its dates, can be applied from the
   **Themes** tab, and stands still for viewers who prefer reduced motion.
+- **Is the data fresh?** (#149). Run health compares the last successful run
+  with the schedule ("Stale: last success 3 days ago; it runs daily") and
+  counts missed runs: expected runs that never started or never finished, for
+  example while the DAG was paused. It is stale after two intervals without a
+  success. The interval comes from the serialized timetable (cron, timedelta
+  and the common Airflow 3 timetables); DAGs that are manual, asset-triggered
+  or use another timetable get a "freshness is not checked" note instead of a
+  false alarm. Read-only and not part of the score; Airflow 3 has no SLAs, so
+  this is the "silently stopped delivering" signal.
 - **Findings on pull requests and in code scanning** (#103). `dagwick check`
   has a new `--format` option:
   - `--format github` prints GitHub Actions annotations, so problems show
@@ -43,6 +76,8 @@ All notable changes to this project are documented here. The format follows
   - `--format sarif` prints SARIF 2.1.0 for `github/codeql-action/upload-sarif`,
     so problems show under Security → Code scanning, one rule per rule code.
   - Both point at the file, line and column, and respect `# noqa`.
+  - A SARIF result's fingerprint is made of what the problem is about, never
+    the line of code, so a secret in a DAG file stays out of the log.
   - `--format json` is the same as `--json`, which stays.
   - No new dependency. `docs/linting.md` has a workflow for each.
 - **New Year no longer looks like Dagwick's birthday.** On its dates the
@@ -193,6 +228,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`dagwick check dags/` named the wrong file for an import error** on
+  Airflow 3.4 (`dags/dags/broken.py`), in the text output, in GitHub
+  annotations and in SARIF.
 - **The owner and tag filters on the fleet page can be cleared with one
   click:** while a filter is set, an × in the box resets it to "All owners" or
   "All tags".
