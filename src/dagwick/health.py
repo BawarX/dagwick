@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import math
 import statistics
 from collections import Counter
@@ -28,6 +29,8 @@ SLOWER_PCT = 25  # matches the warning on the "Typical run" tile
 RECOVERS_SHARE = 0.8
 
 Run = tuple[str, datetime | None, datetime | None]
+
+log = logging.getLogger(__name__)
 
 
 def _state(value: Any) -> str:
@@ -136,15 +139,33 @@ def _day(when: datetime) -> str:
 class Freshness:
     """Is the data fresh? The input to the "Stale" verdict.
 
-    #149 (last success vs. schedule) is meant to fill this from the DAG's schedule.
-    Until it does, ``estimate_freshness`` guesses it from the gaps between runs.
+    Filled from the DAG's schedule by ``dagwick.freshness`` (#149, see
+    ``freshness_input``). When that cannot be read, ``estimate_freshness`` guesses it
+    from the gaps between runs and sets ``estimated``.
     """
 
     last_success: datetime | None
     expected_interval_seconds: float | None
     stale: bool
     missed_runs: int | None = None
-    no_schedule_reason: str | None = None  # e.g. "manual only": never stale
+    no_schedule_reason: str | None = None  # e.g. "manual": never stale
+    is_paused: bool = False
+    estimated: bool = False
+
+
+def freshness_input(fresh: dict[str, Any] | None) -> Freshness | None:
+    """The verdict's input from what ``dagwick.freshness.assess`` returns; None stays None."""
+    if not fresh:
+        return None
+    last = fresh.get("last_success")
+    return Freshness(
+        last_success=datetime.fromisoformat(last) if isinstance(last, str) else last,
+        expected_interval_seconds=fresh.get("expected_interval_seconds"),
+        stale=bool(fresh.get("stale")),
+        missed_runs=fresh.get("missed_runs"),
+        no_schedule_reason=fresh.get("no_schedule_reason"),
+        is_paused=bool(fresh.get("is_paused")),
+    )
 
 
 @dataclass(frozen=True)
@@ -163,7 +184,7 @@ class FailingTask:
 
 
 def estimate_freshness(runs: Sequence[dict[str, Any]], now: datetime) -> Freshness:
-    """Stand-in for #149: the expected interval is the median gap between run ends.
+    """Fallback when the schedule cannot be read: the median gap between run ends.
 
     Stale when there is no success for STALE_FACTOR gaps, and at least one gap plus
     STALE_GRACE, so a DAG that runs every few minutes isn't stale after a slow run.
@@ -173,7 +194,7 @@ def estimate_freshness(runs: Sequence[dict[str, Any]], now: datetime) -> Freshne
     interval = statistics.median(gaps) if len(gaps) >= MIN_RUNS_FOR_VERDICT - 1 else None
     last_ok = next((_utc(r["end"]) for r in runs if r["state"] == "success" and r["end"]), None)
     if not interval or last_ok is None:
-        return Freshness(last_ok, interval, stale=False)
+        return Freshness(last_ok, interval, stale=False, estimated=True)
     late = max(STALE_FACTOR * interval, interval + STALE_GRACE.total_seconds())
     since = (now - last_ok).total_seconds()
     return Freshness(
@@ -181,6 +202,7 @@ def estimate_freshness(runs: Sequence[dict[str, Any]], now: datetime) -> Freshne
         interval,
         stale=since > late,
         missed_runs=max(int(since // interval) - 1, 0),
+        estimated=True,
     )
 
 
@@ -225,8 +247,9 @@ def verdict(
 
     ``runs`` are the finished runs in the window, newest first, each with ``run_id``,
     ``state``, ``end`` and, optionally, ``failed_task``. ``summary`` is what
-    ``summarise`` returns for the same runs. ``freshness`` (#149) and ``failing``
-    (#148, for the whole window) default to stand-ins worked out from ``runs``.
+    ``summarise`` returns for the same runs. ``freshness`` comes from the schedule
+    (#149, ``freshness_input``); without it, it is estimated from ``runs``. ``failing``
+    (#148, for the whole window) defaults to a stand-in worked out from ``runs``.
     The first rule that matches wins: not enough runs, broken, stale, flaky, last run
     failed, getting slower, healthy. Task names are wrapped in backticks; the UI
     shows them as code.
@@ -266,7 +289,10 @@ def verdict(
     if fresh.stale and fresh.last_success and not fresh.no_schedule_reason:
         text = f"last success {_ago(now - _utc(fresh.last_success))}"
         if fresh.expected_interval_seconds:
-            text += f"; it usually runs {_every(fresh.expected_interval_seconds)}"
+            usually = "usually " if fresh.estimated else ""
+            text += f"; it {usually}runs {_every(fresh.expected_interval_seconds)}"
+        if fresh.is_paused:
+            text += "; the DAG is paused"
         return {"kind": "stale", "label": "Stale", "text": f"{text}."}
 
     failed_at = [i for i, r in enumerate(runs) if r["state"] == "failed"]
@@ -342,16 +368,25 @@ def run_strip(runs: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def describe(
-    runs: Sequence[dict[str, Any]], tasks_finished: int, tasks_retried: int, now: datetime
+    runs: Sequence[dict[str, Any]],
+    tasks_finished: int,
+    tasks_retried: int,
+    now: datetime,
+    fresh: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``summarise`` plus the verdict and the run strip, from runs newest first.
 
     Each run has ``run_id``, ``state``, ``start``, ``end`` and ``failed_task``.
+    ``fresh`` is the DAG's freshness from ``dagwick.freshness`` (None when unknown).
     """
     summary = summarise(
         [(r["state"], r["start"], r["end"]) for r in runs], tasks_finished, tasks_retried, now
     )
-    return {**summary, "verdict": verdict(runs, summary, now), "strip": run_strip(runs)}
+    return {
+        **summary,
+        "verdict": verdict(runs, summary, now, freshness=freshness_input(fresh)),
+        "strip": run_strip(runs),
+    }
 
 
 def median_seconds(
@@ -455,7 +490,28 @@ def dag_health(dag_id: str, now: datetime | None = None) -> dict[str, Any]:
         ).one()
     for r in runs:
         r["failed_task"] = first_failed.get(r["run_id"], (None, None))[1]
-    return describe(runs, int(tasks_finished), int(tasks_retried), now)
+    fresh = freshness(dag_id, now)
+    result = describe(runs, int(tasks_finished), int(tasks_retried), now, fresh)
+    result["freshness"] = fresh
+    return result
+
+
+def freshness(dag_id: str, now: datetime) -> dict[str, Any] | None:
+    """Freshness (see ``dagwick.freshness``), or None when it cannot be read.
+
+    A timetable we cannot read must not hide the rest of the panel, so errors are
+    logged and the panel shows the other numbers.
+    """
+    from airflow.models.serialized_dag import SerializedDagModel
+
+    from dagwick.freshness import dag_freshness
+
+    try:
+        sdm = SerializedDagModel.get(dag_id)
+        return dag_freshness(dag_id, getattr(sdm, "data", None), now)
+    except Exception:
+        log.exception("dagwick: could not read freshness for DAG %s", dag_id)
+        return None
 
 
 def fleet_success(dag_ids: list[str], now: datetime | None = None) -> dict[str, dict[str, Any]]:

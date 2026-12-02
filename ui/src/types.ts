@@ -62,6 +62,8 @@ export interface RunHealth {
   earlier_median_seconds: number | null;
   verdict: Verdict;
   strip: StripRun[];
+  /** Missing on older servers; null when it could not be read. */
+  freshness?: Freshness | null;
 }
 
 export type VerdictKind = "not_enough" | "healthy" | "flaky" | "broken" | "stale" | "failed" | "slower";
@@ -79,6 +81,22 @@ export interface StripRun {
   state: string;
   end: string | null;
   failed_task: string | null;
+}
+
+export type NoScheduleReason = "manual" | "once" | "continuous" | "assets" | "unsupported";
+
+/** Last success against the schedule (src/dagwick/freshness.py). */
+export interface Freshness {
+  scheduled: boolean;
+  no_schedule_reason: NoScheduleReason | null;
+  expected_interval_seconds: number | null;
+  last_success: string | null;
+  age_seconds: number | null;
+  stale: boolean;
+  stale_after_seconds: number | null;
+  missed_runs: number | null;
+  missed_since: string | null;
+  is_paused: boolean;
 }
 
 export interface FleetHealth {

@@ -79,7 +79,8 @@ like values written in the DAG file.
   never shown), a `start_date` that moves on every parse, and sensors that
   hold a worker slot while they wait.
 - **Run health** next to the score: success rate, retries, typical run time
-  and its trend over the last 30 days. It never changes the score.
+  and its trend over the last 30 days, and whether the data is fresh (the last
+  success against the schedule, and missed runs). It never changes the score.
 - **Score history:** the score of each of the last 20 versions of a DAG, and
   which checks started or stopped passing at each step.
 - **A fleet page** that grades all the DAGs you can see and shows the most
@@ -182,6 +183,9 @@ dagwick explain retries             # why a check exists, with bad and good code
   to their new path, and with `--unsafe-fixes` adds missing retries. Without
   `--write` it only shows the diff.
 - `dagwick explain` needs neither Airflow nor your DAGs.
+- In a repository with many DAGs, `dagwick check dags/ --write-baseline
+  dagwick-baseline.json` records today's problems, and `--baseline
+  dagwick-baseline.json` then fails only on new ones.
 
 pre-commit:
 

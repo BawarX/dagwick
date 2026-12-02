@@ -14,6 +14,7 @@ from dagwick.health import (
     duration_text,
     estimate_freshness,
     failing_tasks,
+    freshness_input,
     run_strip,
     summarise,
     verdict,
@@ -235,6 +236,7 @@ def test_dag_health_finds_the_first_failed_task_of_each_failed_run(monkeypatch):
 
     from airflow.utils import session as airflow_session
 
+    from dagwick import health
     from dagwick.health import dag_health
 
     def at(hours):
@@ -258,6 +260,7 @@ def test_dag_health_finds_the_first_failed_task_of_each_failed_run(monkeypatch):
         yield session
 
     monkeypatch.setattr(airflow_session, "create_session", create_session)
+    monkeypatch.setattr(health, "freshness", lambda dag_id, now: None)
     h = dag_health("demo", now=NOW)
     assert [s["failed_task"] for s in h["strip"]] == [None, "extract_api", "load_orders"]
     assert [s["run_id"] for s in h["strip"]] == ["r1", "r2", "r3"]
@@ -271,7 +274,62 @@ def test_dag_health_finds_the_first_failed_task_of_each_failed_run(monkeypatch):
 def test_stale_from_a_freshness_input():
     fresh = Freshness(NOW - timedelta(days=3), 86400, stale=True, missed_runs=2)
     v = judge(daily("s" * 10), freshness=fresh)  # the runs alone look fine
-    assert v["text"] == "last success 3 days ago; it usually runs daily."
+    assert v["text"] == "last success 3 days ago; it runs daily."  # from the schedule
+
+
+def test_stale_says_when_the_dag_is_paused():
+    fresh = Freshness(NOW - timedelta(days=3), 86400, stale=True, is_paused=True)
+    v = judge(daily("s" * 10), freshness=fresh)
+    assert v["text"] == "last success 3 days ago; it runs daily; the DAG is paused."
+
+
+def test_freshness_input_reads_what_the_freshness_module_returns():
+    from dagwick.freshness import assess, read_schedule
+
+    last = NOW - timedelta(days=3)
+    fresh = assess(
+        read_schedule({"__type": "DeltaDataIntervalTimetable", "__var": {"delta": 86400.0}}),
+        now=NOW,
+        last_success=last,
+        first_run=NOW - timedelta(days=20),
+        start_date=NOW - timedelta(days=20),
+        end_date=None,
+        is_paused=True,
+        count_finished=lambda since, until: 15,
+    )
+    f = freshness_input(fresh)
+    assert f == Freshness(
+        last, 86400.0, stale=True, missed_runs=fresh["missed_runs"], is_paused=True
+    )
+    assert freshness_input(None) is None and freshness_input({}) is None
+    manual = freshness_input(
+        assess(
+            "manual",
+            now=NOW,
+            last_success=None,
+            first_run=None,
+            start_date=None,
+            end_date=None,
+            is_paused=False,
+            count_finished=lambda s, u: 0,
+        )
+    )
+    assert manual.no_schedule_reason == "manual" and manual.stale is False
+
+
+def test_describe_uses_the_schedule_freshness_and_falls_back_to_the_estimate():
+    runs = daily("s" * 10, first_hours_ago=72)  # 3 days late for a daily DAG
+    weekly = {
+        "last_success": runs[0]["end"].isoformat(),
+        "expected_interval_seconds": 7 * 86400.0,
+        "stale": False,
+        "missed_runs": 0,
+        "no_schedule_reason": None,
+        "is_paused": False,
+    }
+    assert describe(runs, 10, 0, NOW, weekly)["verdict"]["kind"] == "healthy"
+    estimated = describe(runs, 10, 0, NOW, None)["verdict"]
+    assert estimated["text"] == "last success 3 days ago; it usually runs daily."
 
 
 def test_a_freshness_input_that_is_not_stale_wins_over_the_estimate():
@@ -293,7 +351,9 @@ def test_estimate_freshness_counts_missed_runs():
     fresh = estimate_freshness(daily("s" * 10, first_hours_ago=72), NOW)
     assert fresh.stale is True and fresh.expected_interval_seconds == 86400
     assert fresh.missed_runs == 2 and fresh.last_success == NOW - timedelta(hours=72)
-    assert estimate_freshness(daily("ss"), NOW) == Freshness(NOW - timedelta(hours=2), None, False)
+    assert estimate_freshness(daily("ss"), NOW) == Freshness(
+        NOW - timedelta(hours=2), None, False, estimated=True
+    )
 
 
 def test_flaky_from_a_failing_task_input():

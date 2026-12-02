@@ -131,6 +131,25 @@ describe("health panel", () => {
     expect(runStrip).toBeLessThan(tiles);
   });
 
+  it("puts the freshness line under the verdict and the strip, above the tiles", () => {
+    const freshness = {
+      scheduled: true,
+      no_schedule_reason: null,
+      expected_interval_seconds: 86400,
+      last_success: RUNS[2].end,
+      age_seconds: 7200,
+      stale: false,
+      stale_after_seconds: 172800,
+      missed_runs: 0,
+      missed_since: null,
+      is_paused: false,
+    };
+    const html = renderToStaticMarkup(<HealthPanel health={{ ...HEALTH, freshness }} dagId="d" now={NOW} />);
+    const order = ["dagwick-verdict", "dagwick-strip", "dagwick-health-fresh", "dagwick-cats"].map((c) => html.indexOf(c));
+    expect(order.every((at) => at > -1)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
   it("keeps the empty message when there are no runs", () => {
     const html = renderToStaticMarkup(
       <HealthPanel health={{ ...HEALTH, runs: 0, strip: [] }} dagId="d" now={NOW} />,
