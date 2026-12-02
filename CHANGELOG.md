@@ -18,6 +18,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Acks that expire** (#106). An ack comment can end on a date:
+  `# dagwick: ack retries -- waiting on idempotent loader, until 2027-03-01`.
+  After that day the check counts again, and the DAG tab and `dagwick check`
+  say "ack expired on 2027-03-01". The fleet page and the API count expired
+  acks (`expired_acks`), and the fleet CSV has a new `expired_acks` column
+  after `warning_checks`. `dagwick fix` no longer skips a check whose ack has
+  expired. Acks without a date work as before; a date that can't be read is
+  shown as a warning, and that ack does not expire.
 - **A Newroz theme for all of Airflow** (19–23 March), drawn behind Airflow's
   page so it never covers text or buttons. Bonfires flicker on mountains drawn
   as fine lines along the bottom, sparks and glowing embers drift up across the

@@ -85,8 +85,8 @@ like values written in the DAG file.
   which checks started or stopped passing at each step.
 - **A fleet page** that grades all the DAGs you can see and shows the most
   common issues. **Download CSV** saves the DAGs shown (dag_id, owners, tags,
-  score, grade, failing and warning checks, runs and success rate over 30
-  days). The file is built in your browser from what you are allowed to see.
+  score, grade, failing and warning checks, expired acks, runs and success
+  rate over 30 days). The file is built in your browser from what you are allowed to see.
   To put the same data in a dashboard, see
   [Fleet data in a dashboard](https://github.com/dagwick/dagwick/blob/main/docs/dashboards.md).
 - **`dagwick check`, `dagwick fix` and pre-commit hooks** to lint and fix DAG
@@ -132,6 +132,14 @@ comment.
 - Put the comment anywhere in the file. It applies to every DAG in that file.
 - One comment can name several checks: `# dagwick: ack retries, catchup -- <reason>`.
 - The reason after `--` is required. Without it the comment is ignored.
+- To stop an ack from becoming permanent, end the reason with a date:
+  `# dagwick: ack retries -- waiting on idempotent loader, until 2027-03-01`.
+  The ack counts through that day. After it, the check counts toward the score
+  again, the DAG tab and `dagwick check` say "ack expired on 2027-03-01", and
+  the fleet page and its CSV count the expired acks. Fix the check, or move the
+  date if the reason still holds. Without a date, the ack never expires.
+- The date must be written `YYYY-MM-DD`. A date Dagwick can't read is shown as
+  a warning on the check, and that ack has no end date until you correct it.
 - Dagwick reads the comment from the DAG's source code; it never runs the file.
 
 **Checks you can acknowledge** (use the id in the comment):

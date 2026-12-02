@@ -16,6 +16,10 @@ export interface CheckResult {
   ack_reason: string;
   /** Why a "# dagwick: ack" comment for this check was ignored. */
   ack_note: string;
+  /** The last day the ack counts (YYYY-MM-DD), when it has an end date (older servers omit it). */
+  ack_until?: string;
+  /** The date an expired ack ended: the check counts again (older servers omit it). */
+  ack_expired?: string;
   /** The package that registered the check: "dagwick" for built-ins, else the check pack. */
   pack?: string;
   /** Why the check matters; set when the check needs work (older servers omit it). */
@@ -29,6 +33,8 @@ export interface ScoreReport {
   points: number;
   max_points: number;
   counts: Record<Status, number>;
+  /** Checks whose "until" date has passed, so they count again (older servers omit it). */
+  expired_acks?: number;
   checks: CheckResult[];
 }
 
@@ -97,6 +103,8 @@ export interface FleetDag {
   score: number;
   grade: Grade;
   counts: Record<Status, number>;
+  /** Acks whose "until" date has passed (older servers omit it). */
+  expired_acks?: number;
   is_paused: boolean;
   owners: string;
   tags?: string[];
