@@ -31,7 +31,7 @@ Airflow it fixes everything except imports. `dagwick explain` needs nothing.
 ```bash
 dagwick check dags/                   # grade every DAG in the folder
 dagwick check dags/ --min-grade C     # exit 1 if any DAG is below C
-dagwick check dags/my_dag.py --json   # the full report as JSON
+dagwick check dags/my_dag.py --json   # the full report as JSON (same as --format json)
 ```
 
 Each problem comes with how to fix it. Problems `dagwick fix` can fix are
@@ -92,7 +92,7 @@ says whether one can and when it is fine. See
 
 | Code | `dagwick check` | `dagwick fix` | `dagwick explain` |
 | --- | --- | --- | --- |
-| `0` | All DAGs at or above `--min-grade` | Nothing to fix, or `--write` fixed it | Explained |
+| `0` | All DAGs at or above `--min-grade` (with any `--format`) | Nothing to fix, or `--write` fixed it | Explained |
 | `1` | A DAG is below `--min-grade` | There is something to fix (without `--write`) | |
 | `2` | A file failed to load | A file couldn't be read or parsed | Unknown check |
 
@@ -133,11 +133,67 @@ jobs:
       - name: Nothing left that dagwick fix can fix
         run: dagwick fix dags/
       - name: Every DAG grades C or better
-        run: dagwick check dags/ --min-grade C
+        run: dagwick check dags/ --min-grade C --format github
 ```
 
 Use the Airflow version you deploy, and pin actions to a commit SHA if your
 organization requires it.
+
+### Findings on the pull request
+
+`--format github` prints each problem as a GitHub Actions annotation, so it
+shows on the right line of the changed file in the pull request's diff and in
+the run summary. It needs no setup: use it in the step that runs
+`dagwick check`, as above.
+
+```bash
+dagwick check dags/ --format github
+```
+
+Failed checks are errors and warnings are warnings; a file that fails to load
+is an error. Problems point at the same line as `dagwick check` would, and
+`# noqa` comments silence them. The exit code still follows `--min-grade`, so
+the step fails the same way as without `--format`.
+
+### Findings in code scanning
+
+`--format sarif` prints a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)
+log. Uploaded with `github/codeql-action/upload-sarif`, the problems show
+under **Security → Code scanning** next to CodeQL, stay open until they are
+fixed, and appear on pull requests too.
+
+```bash
+dagwick check dags/ --format sarif > dagwick.sarif
+```
+
+Add a job like this to the workflow above (same install step):
+
+```yaml
+  dagwick-code-scanning:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # upload-sarif needs it
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # ... install Airflow, your DAGs' dependencies and Dagwick as above ...
+      - name: Grade the DAGs as SARIF
+        run: dagwick check dags/ --format sarif > dagwick.sarif
+        continue-on-error: true   # upload the findings even when a DAG fails to load
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: dagwick.sarif
+          category: dagwick
+```
+
+Code scanning is free for public repositories; private ones need GitHub
+Advanced Security. Each rule code (`DW101`, ...) is a rule, linked to its
+entry in the [check reference](checks.md#check-reference). Run
+`dagwick check` from the repository root so the paths in the log match the
+repository.
 
 ## Adopt it in an existing repository
 

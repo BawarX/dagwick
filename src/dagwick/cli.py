@@ -16,6 +16,7 @@ from dagwick import __version__
 from dagwick.core import Context, score_dag
 
 GRADES = ("A", "B", "C", "D", "F")
+FORMATS = ("text", "json", "github", "sarif")
 ICON = {"fail": "x", "warn": "!"}
 
 OK, BELOW_GRADE, LOAD_ERROR = 0, 1, 2
@@ -205,6 +206,24 @@ def _fix(paths: Sequence[Path], write: bool, unsafe: bool, out: TextIO, err: Tex
     return BELOW_GRADE if fixed and not write else OK
 
 
+def write_machine_output(
+    fmt: str, reports: list[dict[str, Any]], errors: dict[str, str], root: Path, out: TextIO
+) -> None:
+    """Write ``github`` annotations or a ``sarif`` log; paths are relative to ``root``."""
+    from dagwick import output
+    from dagwick.core import registered_checks
+    from dagwick.fix import FIXERS
+
+    fixable = {check_id: "safe" if f.safe else "unsafe" for check_id, f in FIXERS.items()}
+    found = output.problems(reports, output.locators(reports), fixable)
+    if fmt == "github":
+        out.write(output.github(found, errors, root))
+        return
+    specs = {s.id: s for s in registered_checks()}
+    json.dump(output.sarif(reports, found, errors, root, specs), out, indent=2)
+    out.write("\n")
+
+
 def flagged(reports: list[dict[str, Any]]) -> bool:
     """Whether any built-in check failed or warned, so a dispute could make sense."""
     return any(
@@ -255,7 +274,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=str.upper,
         help="exit with status 1 if any DAG scores below this grade",
     )
-    check.add_argument("--json", action="store_true", help="print the reports as JSON")
+    check.add_argument(
+        "--format",
+        choices=FORMATS,
+        help=(
+            "output format: text (default), json, github (annotations on the pull request "
+            "in GitHub Actions) or sarif (SARIF 2.1.0 for GitHub code scanning)"
+        ),
+    )
+    check.add_argument("--json", action="store_true", help="same as --format json")
     explain = sub.add_parser(
         "explain",
         help="explain why a check exists and how to fix it",
@@ -298,6 +325,11 @@ def main(
     if missing:
         parser.error(f"no such file or folder: {', '.join(missing)}")
 
+    if args.command == "check" and args.json:
+        if args.format not in (None, "json"):
+            parser.error(f"--json and --format {args.format} can't be used together")
+        args.format = "json"
+
     if args.command == "fix":
         return _fix(args.paths, args.write, args.unsafe_fixes, out, err)
 
@@ -305,9 +337,11 @@ def main(
     with contextlib.redirect_stdout(sys.stderr):
         scored, errors = load(args.paths)
     reports = [report for _, report in scored]
-    if args.json:
+    if args.format == "json":
         json.dump({"dags": reports, "import_errors": errors}, out, indent=2, default=str)
         out.write("\n")
+    elif args.format in ("github", "sarif"):
+        write_machine_output(args.format, reports, errors, Path.cwd(), out)
     else:
         render(reports, errors, args.min_grade, out)
         if flagged(reports):

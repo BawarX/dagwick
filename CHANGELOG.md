@@ -36,6 +36,15 @@ All notable changes to this project are documented here. The format follows
   branches of plum blossom reach in from the bottom corners. Drawn behind
   Airflow's page, it shows by itself on its dates, can be applied from the
   **Themes** tab, and stands still for viewers who prefer reduced motion.
+- **Findings on pull requests and in code scanning** (#103). `dagwick check`
+  has a new `--format` option:
+  - `--format github` prints GitHub Actions annotations, so problems show
+    inline on the pull request with no setup.
+  - `--format sarif` prints SARIF 2.1.0 for `github/codeql-action/upload-sarif`,
+    so problems show under Security → Code scanning, one rule per rule code.
+  - Both point at the file, line and column, and respect `# noqa`.
+  - `--format json` is the same as `--json`, which stays.
+  - No new dependency. `docs/linting.md` has a workflow for each.
 - **New Year no longer looks like Dagwick's birthday.** On its dates the
   banner's Wick wears a black top hat with a gold band instead of a party hat,
   a gold clock at midnight stands next to the candle, the sign is 🥂, and gold
@@ -141,6 +150,11 @@ All notable changes to this project are documented here. The format follows
   Halloween, Newroz, Lunar New Year). The "Coming soon" cards are gone; each
   of those themes appears there once its decorations are made. Dagwick's banner still dresses
   up on their dates.
+- **Tested on Airflow 3.3 and 3.4** (#112). CI now runs the test suite on
+  Airflow 3.1.8, 3.2.2, 3.3.2 and 3.4.0, and the development environment and
+  `./dev/run.sh` use Airflow 3.4.0. No code changes were needed. On Airflow
+  3.4 the Dagwick tab opens in the DAG page's side panel, like Airflow's own
+  tabs.
 - **Dagwick presents itself as a DAG linter.** The README and the PyPI
   summary now lead with linting and fixing DAG files; the Airflow UI is the
   other half. The pre-commit example uses `rev: v0.3.0`.
