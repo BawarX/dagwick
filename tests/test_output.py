@@ -220,8 +220,8 @@ def test_sarif_fingerprints_ignore_measured_values_and_moved_lines():
 
 def test_sarif_fingerprints_never_hold_source_code():
     # Code scanning stores the fingerprint, and the line it points at can hold a secret.
-    secret = "AK" + "IA" + "Q" * 16
-    source = f'API_TOKEN = "{secret}"\nDAG("d")\n'
+    fake_key = "AK" + "IA" + "Q" * 16
+    source = f'API_TOKEN = "{fake_key}"\nDAG("d")\n'
     found = ["line 1: AWS access key id", 'line 1: value assigned to "API_TOKEN"']
     check = _check("hardcoded_secrets", "DW701", "No secrets", "fail", "m", items=found)
     prints = _fingerprints(source, check)

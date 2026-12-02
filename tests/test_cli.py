@@ -224,7 +224,7 @@ def test_sarif_format_lists_findings_and_import_errors(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("fmt", ["text", "json", "github", "sarif"])
 def test_no_output_format_shows_the_value_of_a_secret(tmp_path, monkeypatch, fmt):
-    secret = "AK" + "IA" + "Q" * 16
+    fake_key = "AK" + "IA" + "Q" * 16
     (tmp_path / "leaky_dag.py").write_text(
         dedent(
             f"""
@@ -233,7 +233,7 @@ def test_no_output_format_shows_the_value_of_a_secret(tmp_path, monkeypatch, fmt
             from airflow.providers.standard.operators.empty import EmptyOperator
             from airflow.sdk import DAG
 
-            API_TOKEN = "{secret}"
+            API_TOKEN = "{fake_key}"
 
             with DAG("leaky_dag", schedule=None, start_date=datetime(2026, 1, 1)):
                 EmptyOperator(task_id="load")
@@ -243,7 +243,7 @@ def test_no_output_format_shows_the_value_of_a_secret(tmp_path, monkeypatch, fmt
     monkeypatch.chdir(tmp_path)
     code, out = run("check", ".", "--format", fmt)
     assert "AWS access key id" in out  # the problem is reported ...
-    assert secret not in out  # ... but never its value
+    assert fake_key not in out  # ... but never its value
 
 
 def test_text_output_says_when_an_ack_expired_or_has_a_bad_date():

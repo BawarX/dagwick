@@ -18,7 +18,7 @@ from dagwick.lint import Diagnostic
 BASELINE = "dagwick-baseline.json"
 
 # Every task of sales has a problem except `extract`'s timeout, so the timeout
-# check names the tasks without one. No task of billing has a timeout.
+# check names the tasks without one. No task of orders has a timeout.
 SALES = """\
 from datetime import datetime, timedelta
 
@@ -37,18 +37,18 @@ with DAG(
     load = EmptyOperator(task_id="load")
     extract >> load
 """
-BILLING = """\
+ORDERS = """\
 from datetime import datetime, timedelta
 
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG
 
 with DAG(
-    "billing",
+    "orders",
     schedule="@daily",
     start_date=datetime(2026, 1, 1),
     catchup=False,
-    tags=["billing"],
+    tags=["orders"],
     default_args={"owner": "finance", "retries": 1},
 ):
     EmptyOperator(task_id="invoice") >> EmptyOperator(task_id="send")
@@ -64,7 +64,7 @@ FIX_TIMEOUT = (
 def repo(tmp_path, monkeypatch):
     (tmp_path / "dags").mkdir()
     (tmp_path / "dags" / "sales.py").write_text(SALES)
-    (tmp_path / "dags" / "billing.py").write_text(BILLING)
+    (tmp_path / "dags" / "orders.py").write_text(ORDERS)
     monkeypatch.chdir(tmp_path)
     return tmp_path
 
@@ -108,7 +108,7 @@ def test_write_then_check_finds_nothing_new(repo):
     assert code == OK
     problems = written()
     assert out.splitlines()[-1] == f"Wrote {len(problems)} problems in 2 DAGs to {BASELINE}."
-    assert {p["file"] for p in problems} == {"dags/sales.py", "dags/billing.py"}
+    assert {p["file"] for p in problems} == {"dags/sales.py", "dags/orders.py"}
     load = {"dag_id": "sales", "check": "execution_timeout", "item": "load"}
     assert {**load, "file": "dags/sales.py"} in problems  # the one task without a timeout
 
@@ -133,7 +133,7 @@ def test_a_new_problem_fails_and_is_the_only_one_shown(repo):
     code, out, err = run("dags", "--baseline", BASELINE)
     assert code == NEW_PROBLEMS
     grade_line, check_line, item_line, summary = out.splitlines()
-    assert grade_line.split()[2] == "sales"  # billing has nothing new, so it isn't shown
+    assert grade_line.split()[2] == "sales"  # orders has nothing new, so it isn't shown
     assert check_line.strip().startswith(f"! {title('execution_timeout')}:")
     assert item_line.strip() == "publish"  # not `load`, which is in the baseline
     assert summary.startswith("2 DAGs checked, 1 new problem, ")
@@ -162,10 +162,10 @@ def test_fixed_problems_can_be_removed_from_the_baseline(repo):
 
 def test_fixing_some_tasks_of_a_problem_with_every_task_is_not_new(repo):
     run("dags", "--write-baseline", BASELINE)
-    whole = {"dag_id": "billing", "check": "execution_timeout", "file": "dags/billing.py"}
+    whole = {"dag_id": "orders", "check": "execution_timeout", "file": "dags/orders.py"}
     assert whole in written()  # no task has a timeout: one problem, no task named
     timeout = 'task_id="invoice", execution_timeout=timedelta(minutes=5)'
-    edit("dags/billing.py", ('task_id="invoice"', timeout))
+    edit("dags/orders.py", ('task_id="invoice"', timeout))
     code, out, _ = run("dags", "--baseline", BASELINE)
     assert code == OK, out  # `send` is now named, but the baseline knew of it
     assert "can be removed" not in out  # `send` still has no timeout
@@ -184,18 +184,18 @@ def test_pre_commit_compares_only_the_dags_it_is_given(repo):
     # The pre-commit hook runs `dagwick check` with its args, then the changed files.
     run("dags", "--write-baseline", BASELINE)
     edit("dags/sales.py", FIX_TIMEOUT)
-    (repo / "dags" / "billing.py").unlink()
+    (repo / "dags" / "orders.py").unlink()
 
     code, out, _ = run("--baseline", BASELINE, "dags/sales.py")
     assert code == OK
     assert out.startswith("1 DAG checked, 0 new problems, ")
     assert "sales: dagrun_timeout" in out
-    assert "billing" not in out  # not looked at, so not fixed either
+    assert "orders" not in out  # not looked at, so not fixed either
 
-    code, out, _ = run("dags", "--baseline", BASELINE)  # the whole folder: billing is gone
+    code, out, _ = run("dags", "--baseline", BASELINE)  # the whole folder: orders is gone
     removable = [line.strip() for line in out.splitlines() if line.startswith("       ")]
-    billing = {p["check"] for p in written() if p["dag_id"] == "billing"}
-    assert {f"billing: {check}" for check in billing} <= set(removable)
+    orders = {p["check"] for p in written() if p["dag_id"] == "orders"}
+    assert {f"orders: {check}" for check in orders} <= set(removable)
 
 
 def test_write_baseline_on_one_file_keeps_the_other_dags(repo):
@@ -208,8 +208,8 @@ def test_write_baseline_on_one_file_keeps_the_other_dags(repo):
     expected = f"Updated {BASELINE}: {len(before)} problems in 2 DAGs (1 added, 1 removed)."
     assert out.splitlines()[-1] == expected
     after = written()
-    assert [p for p in after if p["dag_id"] == "billing"] == [
-        p for p in before if p["dag_id"] == "billing"
+    assert [p for p in after if p["dag_id"] == "orders"] == [
+        p for p in before if p["dag_id"] == "orders"
     ]
     publish = {"dag_id": "sales", "check": "execution_timeout", "item": "publish"}
     assert {**publish, "file": "dags/sales.py"} in after
@@ -218,11 +218,11 @@ def test_write_baseline_on_one_file_keeps_the_other_dags(repo):
 def test_a_file_that_fails_to_load_keeps_its_problems(repo):
     run("dags", "--write-baseline", BASELINE)
     before = written()
-    (repo / "dags" / "billing.py").write_text(BILLING + "raise RuntimeError('boom')\n")
+    (repo / "dags" / "orders.py").write_text(ORDERS + "raise RuntimeError('boom')\n")
 
     code, out, _ = run("dags", "--baseline", BASELINE)
     assert code == LOAD_ERROR
-    assert "billing:" not in out  # its problems are unknown, not fixed
+    assert "orders:" not in out  # its problems are unknown, not fixed
 
     code, out, _ = run("dags", "--write-baseline", BASELINE)
     assert code == LOAD_ERROR
@@ -270,7 +270,7 @@ def test_json_format_marks_the_new_problems_in_the_full_report(repo):
     code, out, _ = run("dags", "--baseline", BASELINE, "--json")
     assert code == NEW_PROBLEMS
     data = json.loads(out)
-    assert {r["dag_id"] for r in data["dags"]} == {"sales", "billing"}  # the full report
+    assert {r["dag_id"] for r in data["dags"]} == {"sales", "orders"}  # the full report
     known = data["baseline"]
     (new,) = known["new"]
     assert (new["dag_id"], new["check"], new["item"]) == ("sales", "execution_timeout", "publish")
@@ -289,12 +289,12 @@ def test_machine_formats_say_where_the_baseline_was_written_on_stderr(repo):
 
 
 def test_the_baseline_never_holds_a_secret(repo):
-    secret = "AK" + "IA" + "Q" * 16
-    edit("dags/billing.py", ("with DAG(", f'API_TOKEN = "{secret}"\n\nwith DAG('))
+    fake_key = "AK" + "IA" + "Q" * 16
+    edit("dags/orders.py", ("with DAG(", f'API_TOKEN = "{fake_key}"\n\nwith DAG('))
     run("dags", "--write-baseline", BASELINE)
     text = (repo / BASELINE).read_text()
     assert '"check": "hardcoded_secrets", "item": "AWS access key id"' in text
-    assert secret not in text
+    assert fake_key not in text
 
 
 @pytest.mark.parametrize(
@@ -472,7 +472,7 @@ def test_update_keeps_what_the_run_did_not_cover(tmp_path):
     previous = Baseline.of(
         [
             diag("sales", "docs", path=str(dags / "sales.py")),
-            diag("billing", "docs", path=str(dags / "billing.py")),
+            diag("orders", "docs", path=str(dags / "orders.py")),
             diag("gone", "docs", path=str(dags / "gone.py")),
         ]
     )
@@ -480,10 +480,10 @@ def test_update_keeps_what_the_run_did_not_cover(tmp_path):
     one_file = scope("sales", paths=[dags / "sales.py"])
     assert set(baseline.update(previous, found, one_file).counts) == {
         Entry("sales", "retries", "load"),
-        Entry("billing", "docs"),
+        Entry("orders", "docs"),
         Entry("gone", "docs"),
     }
-    whole_folder = scope("sales", "billing", paths=[dags])
+    whole_folder = scope("sales", "orders", paths=[dags])
     assert set(baseline.update(previous, found, whole_folder).counts) == {
         Entry("sales", "retries", "load")
     }
