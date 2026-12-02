@@ -457,6 +457,7 @@ def fleet_entry(
         "score": report["score"],
         "grade": report["grade"],
         "counts": report["counts"],
+        "expired_acks": report.get("expired_acks", 0),
         "is_paused": bool(is_paused),
         "owners": owners or "",
         "tags": sorted(tags or []),

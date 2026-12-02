@@ -1,8 +1,8 @@
 """Fuzz target: everything Dagwick reads from a DAG file's source text.
 
 Dagwick never runs DAG code, but it parses the file: "# dagwick: ack"
-comments, hardcoded secrets, Variable.get at parse time, deprecated imports,
-a start_date that reads the clock.
+comments and their "until YYYY-MM-DD" dates, hardcoded secrets, Variable.get
+at parse time, deprecated imports, a start_date that reads the clock.
 Any text, valid Python or not, must give each check a Finding and never
 raise, and the whole report must still score from 0 to 100.
 
@@ -18,7 +18,7 @@ import sys
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from dagwick.acknowledge import acknowledgements
+from dagwick.acknowledge import Ack, ack_comments, acknowledgements
 from dagwick.core import Context, Finding, Status, registered_checks, score_dag
 from dagwick.settings import Scoring
 
@@ -51,6 +51,9 @@ def TestOneInput(data: bytes) -> None:
 
     acks = acknowledgements(source)
     assert all(isinstance(k, str) and isinstance(v, str) for k, v in acks.items()), acks
+    comments = ack_comments(source)
+    assert all(isinstance(a, Ack) and isinstance(a.reason, str) for a in comments.values())
+    assert set(acks) <= set(comments), (acks, comments)
 
     # Call each check directly: score_dag would turn a crash into a SKIP.
     for spec in SOURCE_CHECKS:

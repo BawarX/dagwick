@@ -36,6 +36,11 @@ def _inputs() -> list[bytes]:
         b"A:nan, B:inf, C:-1, D:1e400",
         b"retries:20, tags:0, x:-3, y:1.5, :, a:, :b,,",
         b"# dagwick: ack catchup, retries -- backfills\n# dagwick: ack x\n",
+        b"# dagwick: ack retries -- a, until 2027-02-30\n"
+        b"# dagwick: ack retries -- b until 9999-99-99\n",
+        b"# dagwick: ack catchup -- until 0000-01-01\n"
+        b"# dagwick: ack catchup -- x, until 2000-01-01\n",
+        b"# dagwick: ack retries -- until\xef\xbf\xbd 1\n# dagwick: ack retries -- , until 1-\n",
         b"from airflow.models import Variable\nx = Variable.get('k')\npassword = 'hunter22'\n",
         b"from airflow.operators.bash import BashOperator\n",
         b"from airflow.operators.python import (\n"

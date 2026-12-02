@@ -104,13 +104,20 @@ def render(
         for c in r["checks"]:
             if c["status"] in ICON:
                 hint = fixable_hint(c["id"])
+                if c.get("ack_expired"):
+                    hint += f" (ack expired on {c['ack_expired']})"
                 print(f"       {ICON[c['status']]} {c['title']}: {c['fix']}{hint}", file=out)
                 for item in c["items"][:5]:
                     print(f"           {item}", file=out)
+            elif c["status"] == "ack" and c.get("ack_note"):
+                print(f"       ~ {c['title']}: {c['ack_note']}", file=out)
     failing = sum(below(r["grade"], minimum) for r in reports)
     summary = f"{len(reports)} DAG{'s' if len(reports) != 1 else ''} checked"
     if minimum:
         summary += f", {failing} below grade {minimum}"
+    expired = sum(r.get("expired_acks", 0) for r in reports)
+    if expired:
+        summary += f", {expired} expired ack{'s' if expired != 1 else ''}"
     if errors:
         summary += f", {len(errors)} file{'s' if len(errors) != 1 else ''} failed to load"
     print(summary, file=out)
