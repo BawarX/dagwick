@@ -71,6 +71,11 @@ for example an import with a comment inside it, it leaves the code alone and
 `dagwick check` keeps reporting the problem. Run your formatter afterwards if
 you sort imports.
 
+In a folder, `dagwick fix` skips hidden folders, virtualenvs (any folder with a
+`pyvenv.cfg`), and `venv`, `env`, `site-packages`, `node_modules`, `build` and
+`dist`, so it never rewrites installed packages. A file you name on the command
+line is always fixed.
+
 ## Break a check on purpose
 
 Some DAGs break a check for a good reason: an ingest that must backfill, a task
