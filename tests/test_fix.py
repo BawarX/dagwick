@@ -151,6 +151,13 @@ def test_an_ack_without_a_reason_does_not_stop_the_fix():
     assert fix_source(source, unsafe=True).text != source
 
 
+def test_an_expired_ack_does_not_stop_the_fix():
+    source = 'default_args = {"owner": "x"}  # dagwick: ack retries -- one, until 2000-01-01\n'
+    assert fix_source(source, unsafe=True).text != source
+    later = 'default_args = {"owner": "x"}  # dagwick: ack retries -- one, until 2999-01-01\n'
+    assert fix_source(later, unsafe=True).text == later
+
+
 # --- every fixer -------------------------------------------------------------
 
 MESSY = dedent(

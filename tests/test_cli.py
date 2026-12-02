@@ -203,3 +203,31 @@ def test_sarif_format_lists_findings_and_import_errors(tmp_path, monkeypatch):
     }
     assert uris.pop("import_error") == "broken_dag.py"
     assert uris and set(uris.values()) == {"ok_dag.py"}
+
+
+def test_text_output_says_when_an_ack_expired_or_has_a_bad_date():
+    from dagwick.cli import render
+
+    def check(**over):
+        base = {"id": "x", "title": "T", "status": "pass", "fix": "do it", "items": []}
+        return {**base, **over}
+
+    report = {
+        "dag_id": "d",
+        "file": "d.py",
+        "score": 50.0,
+        "grade": "D",
+        "expired_acks": 1,
+        "checks": [
+            check(id="retries", title="Tasks retry", status="fail", ack_expired="2027-03-01"),
+            check(
+                id="catchup", title="Backfills", status="ack", ack_note="'until x1' is not a date"
+            ),
+        ],
+    }
+    out = io.StringIO()
+    render([report], {}, None, out)
+    text = out.getvalue()
+    assert "x Tasks retry: do it" in text and "(ack expired on 2027-03-01)" in text
+    assert "~ Backfills: 'until x1' is not a date" in text
+    assert text.rstrip().endswith("1 DAG checked, 1 expired ack")
