@@ -183,8 +183,16 @@ def sarif(
                 "locations": [_location(file, root)],
             }
         )
+    seen: dict[str, int] = {}
     for p in found:
         d = p.diagnostic
+        # Built from what the problem is about, not the message, which can hold measured
+        # values ("takes 31.2 s to parse") or line numbers. A changed fingerprint makes
+        # code scanning close the alert and open a new one, losing its history.
+        fingerprint = f"{d.dag_id}/{d.code}/{d.subject}"
+        seen[fingerprint] = seen.get(fingerprint, 0) + 1
+        if seen[fingerprint] > 1:  # the same code on two identical lines
+            fingerprint += f"/{seen[fingerprint]}"
         results.append(
             {
                 "ruleId": d.code,
@@ -193,7 +201,7 @@ def sarif(
                 "message": {"text": p.text},
                 "locations": [_location(d.path, root, d.line, d.col)],
                 # Stable across runs when lines move; several DAGs can share a file.
-                "partialFingerprints": {"dagwickFinding/v1": f"{d.dag_id}/{d.code}/{d.message}"},
+                "partialFingerprints": {"dagwickFinding/v1": fingerprint},
                 "properties": {"dag_id": d.dag_id, "check": d.check_id},
             }
         )

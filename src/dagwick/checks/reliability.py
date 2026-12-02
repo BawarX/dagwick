@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-from dagwick.checks._source import lines_set_true, moving_start_dates, parse
+from dagwick.checks._source import dag_span, lines_set_true, moving_start_dates, parse
 from dagwick.checks._util import coverage
 from dagwick.core import Category, Context, Finding, Status, check
 
@@ -89,6 +89,9 @@ def depends_on_past(dag: Any, context: Context) -> Finding:
     every_task = len(waiting) == len(tasks)
     tree = parse(context.source) if context.source else None
     lines = lines_set_true(tree, PAST_SETTINGS) if tree else []
+    span = dag_span(tree, dag.dag_id) if tree else None
+    if span:  # another DAG in the same file may set it too: keep only this DAG's lines
+        lines = [(line, name) for line, name in lines if span[0] <= line <= span[1]]
     # Where it is set, when the source shows it; else the tasks (unless that is all of them).
     items = tuple(f"line {line}: {name}=True" for line, name in lines) or (
         () if every_task else tuple(waiting)
@@ -289,7 +292,8 @@ def dynamic_start_date(dag: Any, context: Context) -> Finding:
     tree = parse(context.source) if context.source else None
     if tree is None:
         return Finding(Status.SKIP, "The DAG's source code is not available.")
-    found = moving_start_dates(tree)
+    # In a file with several DAGs, only the start_dates this DAG uses count.
+    found = moving_start_dates(tree, dag_span(tree, dag.dag_id))
     if not found:
         return Finding(Status.PASS, "No start_date changes when the file is parsed.")
     where = "" if len(found) == 1 else f" in {len(found)} places"

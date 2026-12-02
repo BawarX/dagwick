@@ -18,6 +18,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A Newroz theme for all of Airflow** (19–23 March), drawn behind Airflow's
+  page so it never covers text or buttons. Bonfires flicker on mountains drawn
+  as fine lines along the bottom, sparks and glowing embers drift up across the
+  page, and a line of torches climbs the hillside to one of the fires, as at
+  Akre. The Kurdish sun with its 21 rays turns slowly in the corner and sends
+  soft beams of dawn light across the page, and realistic nergiz and red
+  tulips sway in the bottom corners with a butterfly resting on each bunch.
+  Like Christmas and Halloween it shows by itself on its dates, can be applied
+  any day from the **Themes** tab, and stands still for viewers who prefer
+  reduced motion.
+- **A Lunar New Year theme for all of Airflow**, from New Year's Eve to the
+  Lantern Festival on the 15th day (about 5–20 February 2027; the dates
+  follow the Chinese calendar). A string of red palace lanterns sways along
+  the top, paper sky lanterns rise from the bottom in two depths and float
+  away, a shooting star crosses the sky now and then under a full moon, and
+  branches of plum blossom reach in from the bottom corners. Drawn behind
+  Airflow's page, it shows by itself on its dates, can be applied from the
+  **Themes** tab, and stands still for viewers who prefer reduced motion.
 - **Findings on pull requests and in code scanning** (#103). `dagwick check`
   has a new `--format` option:
   - `--format github` prints GitHub Actions annotations, so problems show
@@ -59,6 +77,8 @@ All notable changes to this project are documented here. The format follows
   - It never imports or runs the files, keeps formatting, comments and line
     endings, skips checks the file acknowledges, and is idempotent. A new fuzz
     target checks that a fix always leaves valid Python.
+  - In a folder it skips virtualenvs, `site-packages`, `node_modules`, `build`
+    and `dist`, so it never rewrites installed packages.
   - `dagwick check` marks fixable problems with `[dagwick fix]`.
 - **`dagwick-fix` pre-commit hook.** It applies the safe fixes to changed DAG
   files; pre-commit then stops the commit so you can review them.
@@ -115,6 +135,23 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The Lantern Festival mood is now Lunar New Year** (`lunar-new-year`), the
+  name most people know, and runs from New Year's Eve to the Lantern Festival
+  on the 15th day instead of only that day. `lantern-festival` in
+  `seasonal_moods` still works and means `lunar-new-year`.
+- **Themes cost Airflow far less to show.** Newroz and Lunar New Year draw
+  every picture once and move it with CSS transforms, which the browser does
+  without redrawing anything, instead of animating inside the pictures. While
+  they move, each adds about 4% of one CPU core, down from about 22% (Newroz)
+  and 25% (Lunar New Year). They also come to rest about three minutes after
+  a page loads, and a resting theme costs nothing, so an Airflow page left
+  open all day isn't slowed down. All drawn themes now encode their pictures
+  more compactly, so the snow theme's styles shrink from about 158 KB to
+  110 KB and Halloween's from 86 KB to 67 KB.
+- **The Themes page lists only themes you can apply** (Christmas snow,
+  Halloween, Newroz, Lunar New Year). The "Coming soon" cards are gone; each
+  of those themes appears there once its decorations are made. Dagwick's banner still dresses
+  up on their dates.
 - **Tested on Airflow 3.3 and 3.4** (#112). CI now runs the test suite on
   Airflow 3.1.8, 3.2.2, 3.3.2 and 3.4.0, and the development environment and
   `./dev/run.sh` use Airflow 3.4.0. No code changes were needed. On Airflow

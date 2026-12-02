@@ -280,6 +280,29 @@ def test_python_files_skips_hidden_and_cache_folders(tmp_path):
     assert found == ["a.py", "sub/b.py"]
 
 
+def test_python_files_never_walks_into_installed_or_built_code(tmp_path):
+    files = [
+        "dags/a.py",
+        "venv/lib/python3.12/site-packages/airflow/example_dags/x.py",
+        "env/lib/y.py",
+        "myenv/pyvenv.cfg",  # a virtualenv with any name
+        "myenv/lib/z.py",
+        "lib/site-packages/pkg/w.py",
+        "ui/node_modules/pkg/v.py",
+        "build/lib/u.py",
+        "dist/t.py",
+    ]
+    for rel in files:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+    found = [p.relative_to(tmp_path).as_posix() for p in python_files([tmp_path])]
+    assert found == ["dags/a.py"]
+    # A file named on the command line is fixed even inside such a folder.
+    explicit = tmp_path / "build/lib/u.py"
+    assert python_files([explicit]) == [explicit]
+
+
 def test_check_output_says_which_checks_are_fixable():
     assert fixable_hint("current_imports") == " [dagwick fix]"
     assert fixable_hint("retries") == " [dagwick fix --unsafe-fixes]"
