@@ -18,6 +18,22 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Adopt Dagwick in a repository that already has problems** (#104).
+  `dagwick check --write-baseline dagwick-baseline.json` records the problems
+  found today, and `dagwick check --baseline dagwick-baseline.json` then shows
+  and fails on only the problems that are not in it.
+  - A problem is matched by its DAG, its check and what it is about (a task,
+    an import, the kind of secret), never by line number, so editing a DAG
+    file doesn't break the baseline.
+  - Fixed problems are listed as "can be removed from the baseline", so it
+    only shrinks. `--write-baseline` updates only the DAGs it checks, so it is
+    safe to run on one file.
+  - The file is sorted JSON with one problem per line, so changes to it are
+    easy to review.
+  - It works with every `--format` and with the `dagwick` pre-commit hook
+    (`args: [--baseline, dagwick-baseline.json]`). A new fuzz target feeds the
+    reader random files. See "Adopt it in an existing repository" in
+    `docs/linting.md`.
 - **Acks that expire** (#106). An ack comment can end on a date:
   `# dagwick: ack retries -- waiting on idempotent loader, until 2027-03-01`.
   After that day the check counts again, and the DAG tab and `dagwick check`
@@ -60,6 +76,8 @@ All notable changes to this project are documented here. The format follows
   - `--format sarif` prints SARIF 2.1.0 for `github/codeql-action/upload-sarif`,
     so problems show under Security → Code scanning, one rule per rule code.
   - Both point at the file, line and column, and respect `# noqa`.
+  - A SARIF result's fingerprint is made of what the problem is about, never
+    the line of code, so a secret in a DAG file stays out of the log.
   - `--format json` is the same as `--json`, which stays.
   - No new dependency. `docs/linting.md` has a workflow for each.
 - **New Year no longer looks like Dagwick's birthday.** On its dates the
@@ -210,6 +228,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`dagwick check dags/` named the wrong file for an import error** on
+  Airflow 3.4 (`dags/dags/broken.py`), in the text output, in GitHub
+  annotations and in SARIF.
 - **The owner and tag filters on the fleet page can be cleared with one
   click:** while a filter is set, an × in the box resets it to "All owners" or
   "All tags".
