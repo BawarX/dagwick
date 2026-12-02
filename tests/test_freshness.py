@@ -320,7 +320,8 @@ def db(monkeypatch):
             yield s
 
     monkeypatch.setattr(airflow_session, "create_session", session)
-    return engine, meta
+    yield engine, meta
+    engine.dispose()
 
 
 def _insert(db, *, paused, runs):

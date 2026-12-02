@@ -93,6 +93,10 @@ filterwarnings = [
   # anyio's pytest plugin (pulled in by Airflow) still imports this old name;
   # newer pytest warns about it while loading plugins, before any test runs.
   "ignore:_pytest.python.CallSpec2 has been renamed:DeprecationWarning",
+  # Starlette 1.6 (pinned by Airflow 3.3) warns when its own TestClient is
+  # imported, and uses an anyio alias that anyio deprecates.
+  "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+  "ignore:The anyio.abc.BlockingPortal alias is deprecated:DeprecationWarning",
 ]
 
 [tool.coverage.run]
