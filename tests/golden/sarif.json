@@ -147,7 +147,7 @@
             }
           ],
           "partialFingerprints": {
-            "dagwickFinding/v1": "vendored/DW301/Owner is airflow."
+            "dagwickFinding/v1": "vendored/DW301/"
           },
           "properties": {
             "dag_id": "vendored",
@@ -176,7 +176,7 @@
             }
           ],
           "partialFingerprints": {
-            "dagwickFinding/v1": "orders_daily/DW101/No task retries."
+            "dagwickFinding/v1": "orders_daily/DW101/"
           },
           "properties": {
             "dag_id": "orders_daily",
@@ -205,7 +205,7 @@
             }
           ],
           "partialFingerprints": {
-            "dagwickFinding/v1": "orders_daily/DW301/Owner is airflow."
+            "dagwickFinding/v1": "orders_daily/DW301/"
           },
           "properties": {
             "dag_id": "orders_daily",
@@ -234,7 +234,7 @@
             }
           ],
           "partialFingerprints": {
-            "dagwickFinding/v1": "orders_daily/DW502/Not snake_case: `load`"
+            "dagwickFinding/v1": "orders_daily/DW502/load"
           },
           "properties": {
             "dag_id": "orders_daily",
@@ -263,7 +263,7 @@
             }
           ],
           "partialFingerprints": {
-            "dagwickFinding/v1": "orders_hourly/DW302/No doc_md."
+            "dagwickFinding/v1": "orders_hourly/DW302/"
           },
           "properties": {
             "dag_id": "orders_hourly",
