@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import statistics
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,8 @@ MAX_FAILED_TASKS = (
 )
 
 Run = tuple[str, datetime | None, datetime | None]
+
+log = logging.getLogger(__name__)
 
 
 def _state(value: Any) -> str:
@@ -253,7 +256,26 @@ def dag_health(dag_id: str, now: datetime | None = None) -> dict[str, Any]:
     result.update(
         failures([(run_id, _state(state), end) for run_id, state, _, end in runs], failed_tasks)
     )
+    result["freshness"] = freshness(dag_id, now)
     return result
+
+
+def freshness(dag_id: str, now: datetime) -> dict[str, Any] | None:
+    """Freshness (see ``dagwick.freshness``), or None when it cannot be read.
+
+    A timetable we cannot read must not hide the rest of the panel, so errors are
+    logged and the panel shows the other numbers.
+    """
+    from airflow.models.serialized_dag import SerializedDagModel
+
+    from dagwick.freshness import dag_freshness
+
+    try:
+        sdm = SerializedDagModel.get(dag_id)
+        return dag_freshness(dag_id, getattr(sdm, "data", None), now)
+    except Exception:
+        log.exception("dagwick: could not read freshness for DAG %s", dag_id)
+        return None
 
 
 def fleet_success(dag_ids: list[str], now: datetime | None = None) -> dict[str, dict[str, Any]]:

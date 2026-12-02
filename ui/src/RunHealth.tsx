@@ -1,5 +1,6 @@
 import { fetchHealth, useLoad } from "./api";
 import { AirflowLink } from "./components";
+import { FreshnessLine } from "./Freshness";
 import type { FailingStreak, FailingTask, RunHealth as Health } from "./types";
 
 export function duration(seconds: number): string {
@@ -59,6 +60,7 @@ export function HealthPanel({ health, now, dagId }: { health: Health; now?: numb
         <span className="dagwick-side-title">Run health</span>
         <span className="dagwick-muted">last {h.window_days} days · not part of the score</span>
       </div>
+      {h.freshness && <FreshnessLine freshness={h.freshness} />}
       {h.runs === 0 ? (
         <p className="dagwick-muted dagwick-health-empty">No finished runs in the last {h.window_days} days.</p>
       ) : (

@@ -124,6 +124,11 @@ html.dark .dagwick {
 .dagwick-health-head .dagwick-muted { font-size: 12px; }
 .dagwick-health .dagwick-cats { margin: 8px 0 0; }
 .dagwick-health-empty { margin: 6px 0 0; font-size: 13px; }
+.dagwick-health-fresh { margin: 6px 0 0; font-size: 13px; }
+.dagwick-health-fresh--pass { color: var(--dagwick-pass); }
+.dagwick-health-fresh--warn { color: var(--dagwick-warn); }
+.dagwick-health-fresh--fail { color: var(--dagwick-fail); font-weight: 600; }
+.dagwick-health-fresh--note { color: var(--dagwick-muted); }
 .dagwick-htile-value { font-size: 20px; font-weight: 800; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .dagwick-htile-sub { font-size: 12px; margin-top: 2px; }
 .dagwick-htile--pass .dagwick-htile-value { color: var(--dagwick-pass); }
