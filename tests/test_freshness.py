@@ -209,7 +209,7 @@ def test_fresh_daily_dag():
     assert r["last_success"] == (NOW - timedelta(hours=11)).isoformat()
     # 30 midnights in the window, but the latest one gets a day to finish: 29 expected
     assert r["missed_runs"] == 0
-    since, until = calls[0]
+    _since, until = calls[0]
     assert until == NOW - timedelta(days=1)
     assert r["missed_since"] == (NOW - timedelta(days=30)).isoformat()
 
