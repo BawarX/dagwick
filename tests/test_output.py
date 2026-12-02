@@ -195,6 +195,36 @@ def test_sarif_results_index_their_rules_and_keep_dags_apart():
     assert location["region"] == {"startLine": 3, "startColumn": 1}
 
 
+def _fingerprints(source, check):
+    path = "/work/repo/dags/f.py"
+    report = {"dag_id": "d", "file": path, "checks": [check]}
+    found = output.problems([report], {path: Locator(source)}, {})
+    run = output.sarif([report], found, {}, ROOT, {})["runs"][0]
+    return [r["partialFingerprints"]["dagwickFinding/v1"] for r in run["results"]]
+
+
+def test_sarif_fingerprints_ignore_measured_values_and_moved_lines():
+    # A changed fingerprint makes code scanning close the alert and open a new one.
+    source = 'DAG("d")\n'
+    slow = _check("parse_time", "DW201", "Parses fast", "warn", "The file takes 31.2 s to parse.")
+    faster = {**slow, "message": "The file takes 30.8 s to parse."}
+    assert _fingerprints(source, slow) == _fingerprints(source, faster) == ["d/DW201/"]
+
+    moving = 'START = datetime.now()\nDAG("d", start_date=START)\n'
+    moved = "import pendulum\n\n" + moving
+    item = "START (datetime.now() on line {n})"
+    before = _check("x", "DW104", "Fixed", "fail", "m", items=[f"line 2: {item.format(n=1)}"])
+    after = {**before, "items": [f"line 4: {item.format(n=3)}"]}
+    assert _fingerprints(moving, before) == _fingerprints(moved, after)
+
+
+def test_sarif_fingerprints_stay_unique_for_identical_lines():
+    source = 'x = Variable.get("a")\nx = Variable.get("a")\nDAG("d")\n'
+    check = _check("v", "DW203", "No Variable.get", "fail", "2 calls.", items=["line 1", "line 2"])
+    prints = _fingerprints(source, check)
+    assert len(set(prints)) == 2
+
+
 def test_sarif_uses_the_real_check_registry():
     specs = {s.id: s for s in registered_checks()}
     log = _sarif(specs=specs)

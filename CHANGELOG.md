@@ -77,6 +77,8 @@ All notable changes to this project are documented here. The format follows
   - It never imports or runs the files, keeps formatting, comments and line
     endings, skips checks the file acknowledges, and is idempotent. A new fuzz
     target checks that a fix always leaves valid Python.
+  - In a folder it skips virtualenvs, `site-packages`, `node_modules`, `build`
+    and `dist`, so it never rewrites installed packages.
   - `dagwick check` marks fixable problems with `[dagwick fix]`.
 - **`dagwick-fix` pre-commit hook.** It applies the safe fixes to changed DAG
   files; pre-commit then stops the commit so you can review them.
