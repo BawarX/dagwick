@@ -70,6 +70,23 @@ def test_import_errors_are_reported_and_exit_with_2(tmp_path):
     assert "1 file failed to load" in out
 
 
+def test_paths_read_as_given_when_the_folder_is_relative(tmp_path, monkeypatch):
+    # Airflow 3.4 joins a relative DAG folder to an import error's path twice
+    # (dags/dags/broken_dag.py), so the file it names doesn't exist.
+    dags = tmp_path / "dags"
+    dags.mkdir()
+    (dags / "broken_dag.py").write_text("from airflow.sdk import DAG\nraise RuntimeError('boom')\n")
+    (dags / "demo_shining_pipeline.py").write_text((DAGS / "demo_shining_pipeline.py").read_text())
+    monkeypatch.chdir(tmp_path)
+    code, out = run("check", "dags/")
+    assert code == LOAD_ERROR
+    assert out.startswith("ERROR  dags/broken_dag.py\n")
+    assert "  demo_shining_pipeline  (dags/demo_shining_pipeline.py)" in out
+
+    code, out = run("check", "dags", "--format", "github")
+    assert out.startswith("::error file=dags/broken_dag.py,")
+
+
 def test_missing_path_is_a_usage_error(tmp_path):
     with pytest.raises(SystemExit) as err:
         run("check", str(tmp_path / "nope.py"))

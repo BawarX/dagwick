@@ -203,6 +203,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`dagwick check dags/` named the wrong file for an import error** on
+  Airflow 3.4 (`dags/dags/broken.py`), in the text output, in GitHub
+  annotations and in SARIF.
 - **The owner and tag filters on the fleet page can be cleared with one
   click:** while a filter is set, an × in the box resets it to "All owners" or
   "All tags".

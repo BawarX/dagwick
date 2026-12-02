@@ -59,13 +59,18 @@ def load(paths: Sequence[Path]) -> tuple[list[tuple[Any, dict[str, Any]]], dict[
     found: list[tuple[Any, str, float | None]] = []
     errors: dict[str, str] = {}
     for path in paths:
-        bag = _dagbag(path)
-        errors.update(bag.import_errors)
+        # DagBag gets an absolute path: given a relative folder, Airflow 3.4 joins it to
+        # an import error's path twice (dags/dags/x.py). Paths are shown as they were given.
+        folder = Path(os.path.abspath(path))
+        shown = os.path.relpath if not path.is_absolute() else str
+        bag = _dagbag(folder)
+        errors.update({shown(file): error for file, error in bag.import_errors.items()})
         seconds = {
-            _stat_path(path, stat.file): stat.duration.total_seconds() for stat in bag.dagbag_stats
+            _stat_path(folder, stat.file): stat.duration.total_seconds()
+            for stat in bag.dagbag_stats
         }
         for dag in bag.dags.values():
-            fileloc = str(dag.fileloc)
+            fileloc = shown(str(dag.fileloc))
             found.append((dag, fileloc, seconds.get(str(Path(fileloc).resolve()))))
     per_file = Counter(fileloc for _, fileloc, _ in found)
     sources: dict[str, str | None] = {}
