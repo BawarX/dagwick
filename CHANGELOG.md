@@ -51,6 +51,8 @@ All notable changes to this project are documented here. The format follows
   - `--format sarif` prints SARIF 2.1.0 for `github/codeql-action/upload-sarif`,
     so problems show under Security → Code scanning, one rule per rule code.
   - Both point at the file, line and column, and respect `# noqa`.
+  - A SARIF result's fingerprint is made of what the problem is about, never
+    the line of code, so a secret in a DAG file stays out of the log.
   - `--format json` is the same as `--json`, which stays.
   - No new dependency. `docs/linting.md` has a workflow for each.
 - **New Year no longer looks like Dagwick's birthday.** On its dates the

@@ -75,7 +75,7 @@ a compromised Airflow itself.
 | Path traversal (CWE-22) | Static files from a fixed allowlist; paths never built from the request | `api.py` `STATIC_FILES` |
 | Cross-site scripting (CWE-79) | React escapes all output; no `innerHTML` or `dangerouslySetInnerHTML`; no third-party scripts or CDNs | `ui/src/` |
 | Information exposure in errors (CWE-209) | Generic message plus a reference id; details only in the server log | `api.py` `_server_error` |
-| Leaking secrets found in DAGs (CWE-200) | The secrets check reports where a secret is, never its value | `checks/_secrets.py`, `tests/test_secrets.py` |
+| Leaking secrets found in DAGs (CWE-200) | The secrets check reports where a secret is, never its value; `dagwick check` output, SARIF fingerprints included, never copies the line of code | `checks/_secrets.py`, `lint.py`, `tests/test_secrets.py`, `tests/test_cli.py` |
 | Cross-origin requests (CWE-942) | No CORS headers; the UI fetches same-origin only | `api.py`, `ui/src/api.ts` |
 | Denial of service from crafted input (CWE-400) | DAG id length limits; fuzzing of the DAG-source parser and settings parser | `fuzz/`, `.github/workflows/fuzz.yml` |
 | Vulnerable or malicious dependencies (CWE-1104, CWE-1357) | No runtime dependencies; Dependabot, OSV and Scorecard on development dependencies; pinned GitHub Actions | `.github/dependabot.yml`, `.github/workflows/` |
