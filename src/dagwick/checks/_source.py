@@ -225,30 +225,73 @@ def _assign_targets(node: ast.AST) -> list[ast.expr]:
     return []
 
 
-def _assignments(tree: ast.Module) -> dict[str, list[tuple[int, ast.expr]]]:
-    """The values assigned to each plain name, in line order."""
-    found: dict[str, list[tuple[int, ast.expr]]] = {}
-    for node in ast.walk(tree):
-        for target in _assign_targets(node):
-            if isinstance(target, ast.Name):
-                found.setdefault(target.id, []).append((node.lineno, node.value))
-    for values in found.values():
-        values.sort(key=lambda item: item[0])
-    return found
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
-def _value_of(assigned: dict[str, list[tuple[int, ast.expr]]], name: ast.Name) -> ast.expr | None:
-    """What ``name`` was last set to before it is used, or its first value if set later."""
-    values = assigned.get(name.id)
-    if not values:
+def _outer_parts(node: ast.AST) -> list[ast.AST]:
+    """The parts of a function, lambda or class that run in the enclosing scope."""
+    if isinstance(node, ast.Lambda):
+        return [*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)]
+    if isinstance(node, ast.ClassDef):
+        return [*node.decorator_list, *node.bases, *node.keywords]
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        args = node.args
+        return [
+            *node.decorator_list,
+            *args.defaults,
+            *(d for d in args.kw_defaults if d is not None),
+            *([node.returns] if node.returns else []),
+        ]
+    return []
+
+
+class _Assignments:
+    """The values assigned to plain names, per scope.
+
+    A name resolves in the scope it is used in, then in the enclosing ones, so a local
+    ``start = datetime.now()`` inside a task function doesn't stand in for the
+    module-level ``start`` a DAG uses.
+    """
+
+    def __init__(self, tree: ast.Module) -> None:
+        self._scope_of: dict[int, ast.AST] = {}  # id(node) -> the scope it runs in
+        self._parent: dict[int, ast.AST] = {}  # id(scope) -> the enclosing scope
+        self._values: dict[tuple[int, str], list[tuple[int, ast.expr]]] = {}
+        stack: list[tuple[ast.AST, ast.AST]] = [(tree, tree)]
+        while stack:
+            node, scope = stack.pop()
+            self._scope_of[id(node)] = scope
+            for target in _assign_targets(node):
+                if isinstance(target, ast.Name):
+                    key = (id(scope), target.id)
+                    self._values.setdefault(key, []).append((node.lineno, node.value))
+            if isinstance(node, _SCOPES):
+                self._parent[id(node)] = scope
+                outer = {id(part) for part in _outer_parts(node)}
+                for child in ast.iter_child_nodes(node):
+                    stack.append((child, scope if id(child) in outer else node))
+            else:
+                stack.extend((child, scope) for child in ast.iter_child_nodes(node))
+        for values in self._values.values():
+            values.sort(key=lambda item: item[0])
+
+    def value_of(self, name: ast.Name) -> ast.expr | None:
+        """What ``name`` was last set to before it is used, or its first value if set later."""
+        scope = self._scope_of.get(id(name))
+        while scope is not None:
+            values = self._values.get((id(scope), name.id))
+            if values:
+                before = [value for line, value in values if line < name.lineno]
+                return before[-1] if before else values[0][1]
+            scope = self._parent.get(id(scope))
         return None
-    before = [value for line, value in values if line < name.lineno]
-    return before[-1] if before else values[0][1]
 
 
-def _clock_read(
-    expr: ast.expr, assigned: dict[str, list[tuple[int, ast.expr]]]
-) -> tuple[ast.expr, ast.Call] | None:
+def _value_of(assigned: _Assignments, name: ast.Name) -> ast.expr | None:
+    return assigned.value_of(name)
+
+
+def _clock_read(expr: ast.expr, assigned: _Assignments) -> tuple[ast.expr, ast.Call] | None:
     """Where ``expr`` reads the clock, directly or through variables.
 
     Returns the node in ``expr`` (the call itself, or the variable it goes through) and
@@ -270,7 +313,7 @@ def _clock_read(
 
 
 def _default_args_start_dates(
-    expr: ast.expr, assigned: dict[str, list[tuple[int, ast.expr]]], followed: set[int]
+    expr: ast.expr, assigned: _Assignments, followed: set[int]
 ) -> list[ast.expr]:
     """The start_date values a default_args expression sets.
 
@@ -321,14 +364,25 @@ def _builds_dag_or_task(call: ast.Call, is_dag) -> bool:
     return name.endswith(("DAG", "Dag"))
 
 
+Span = tuple[int, int]  # first and last line, inclusive
+
+
+def _inside(node: ast.AST, span: Span | None) -> bool:
+    return span is None or (span[0] <= node.lineno and node.end_lineno <= span[1])
+
+
 def _start_date_values(
-    tree: ast.Module, assigned: dict[str, list[tuple[int, ast.expr]]]
+    tree: ast.Module, assigned: _Assignments, span: Span | None = None
 ) -> list[ast.expr]:
     """Every value given to a DAG's or task's start_date, directly or in default_args.
 
     Calls that build a DAG or a task count wherever they are (DAG factories build them
     inside functions); other calls only when they run at parse time, so a start_date=
     passed to an API inside a task's code is left alone.
+
+    With ``span`` (one DAG's lines, see :func:`dag_span`), only start_date= and
+    default_args= written inside it count; the variables they use are still followed
+    wherever they are set.
     """
     is_dag = _dag_decorator(tree)
     calls = _StartDateCalls(is_dag)
@@ -336,7 +390,7 @@ def _start_date_values(
     values = [
         keyword.value
         for call, at_parse_time in calls.found
-        if at_parse_time or _builds_dag_or_task(call, is_dag)
+        if (at_parse_time or _builds_dag_or_task(call, is_dag)) and _inside(call, span)
         for keyword in call.keywords
         if keyword.arg == "start_date"
     ]
@@ -346,18 +400,27 @@ def _start_date_values(
         if isinstance(node, ast.keyword)
         and node.arg == "default_args"
         and isinstance(node.value, ast.Name)
+        and _inside(node.value, span)
     }
     followed: set[int] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.keyword) and node.arg == "default_args":
+        if (
+            isinstance(node, ast.keyword)
+            and node.arg == "default_args"
+            and _inside(node.value, span)
+        ):
             values += _default_args_start_dates(node.value, assigned, followed)
         for target in _assign_targets(node):
             if isinstance(target, ast.Name) and "default_args" in target.id.lower():
-                values += _default_args_start_dates(node.value, assigned, followed)
+                if span is None or target.id in passed:
+                    values += _default_args_start_dates(node.value, assigned, followed)
             elif (  # default_args["start_date"] = ...
                 isinstance(target, ast.Subscript)
                 and isinstance(target.value, ast.Name)
-                and ("default_args" in target.value.id.lower() or target.value.id in passed)
+                and (
+                    target.value.id in passed
+                    or (span is None and "default_args" in target.value.id.lower())
+                )
                 and isinstance(target.slice, ast.Constant)
                 and target.slice.value == "start_date"
             ):
@@ -365,16 +428,63 @@ def _start_date_values(
     return values
 
 
-def moving_start_dates(tree: ast.Module) -> list[tuple[int, str]]:
+def _str_arg(call: ast.Call, name: str, position: int) -> str | None:
+    for keyword in call.keywords:
+        if keyword.arg == name:
+            value = keyword.value
+            return value.value if isinstance(value, ast.Constant) else None
+    if len(call.args) > position and isinstance(call.args[position], ast.Constant):
+        return call.args[position].value
+    return None
+
+
+def dag_span(tree: ast.Module, dag_id: str) -> Span | None:
+    """The lines that define ``dag_id``, when the file defines more than one DAG.
+
+    That is the ``with DAG(...):`` block, the ``DAG(...)`` call, or the ``@dag``
+    function. None when the file defines one DAG, or this DAG can't be found by a
+    literal dag_id (a DAG factory, for example): then the whole file is about it.
+    """
+    is_dag = _dag_decorator(tree)
+    with_blocks = {
+        id(item.context_expr): node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.With, ast.AsyncWith))
+        for item in node.items
+    }
+    defined: list[tuple[str | None, ast.AST]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for deco in node.decorator_list:
+                if is_dag(deco):
+                    call = deco if isinstance(deco, ast.Call) else None
+                    defined.append(((call and _str_arg(call, "dag_id", 0)) or node.name, node))
+        elif isinstance(node, ast.Call):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+            if name == "DAG":
+                defined.append((_str_arg(node, "dag_id", 0), with_blocks.get(id(node), node)))
+    if len(defined) < 2:
+        return None
+    mine = [node for found, node in defined if found == dag_id]
+    if len(mine) != 1:
+        return None
+    node = mine[0]
+    first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", ()))])
+    return first, node.end_lineno
+
+
+def moving_start_dates(tree: ast.Module, span: Span | None = None) -> list[tuple[int, str]]:
     """start_date values that read the clock, so they change on every parse.
 
     Each is ``(line, what)``: ``(12, "datetime.now()")``, or for a variable
-    ``(20, "START (datetime.now() on line 5)")``.
+    ``(20, "START (datetime.now() on line 5)")``. With ``span``, only those one DAG
+    uses (see :func:`dag_span`).
     """
-    assigned = _assignments(tree)
+    assigned = _Assignments(tree)
     checked: set[int] = set()
     found: set[tuple[int, str]] = set()
-    for value in _start_date_values(tree, assigned):
+    for value in _start_date_values(tree, assigned, span):
         if id(value) in checked:
             continue
         checked.add(id(value))
