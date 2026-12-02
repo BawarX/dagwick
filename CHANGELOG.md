@@ -44,6 +44,15 @@ All notable changes to this project are documented here. The format follows
   branches of plum blossom reach in from the bottom corners. Drawn behind
   Airflow's page, it shows by itself on its dates, can be applied from the
   **Themes** tab, and stands still for viewers who prefer reduced motion.
+- **Is the data fresh?** (#149). Run health compares the last successful run
+  with the schedule ("Stale: last success 3 days ago; it runs daily") and
+  counts missed runs: expected runs that never started or never finished, for
+  example while the DAG was paused. It is stale after two intervals without a
+  success. The interval comes from the serialized timetable (cron, timedelta
+  and the common Airflow 3 timetables); DAGs that are manual, asset-triggered
+  or use another timetable get a "freshness is not checked" note instead of a
+  false alarm. Read-only and not part of the score; Airflow 3 has no SLAs, so
+  this is the "silently stopped delivering" signal.
 - **Findings on pull requests and in code scanning** (#103). `dagwick check`
   has a new `--format` option:
   - `--format github` prints GitHub Actions annotations, so problems show
