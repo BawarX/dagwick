@@ -18,6 +18,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Which tasks make a DAG fail** (#148). The Run health panel lists the top
+  three tasks behind the failed runs of the last 30 days ("`load_orders`: 5 of
+  6 failures"), when each last failed, and a link to the latest failed try's
+  log in Airflow. It also says whether the DAG is failing right now ("Failing
+  since 24 Nov, last 4 runs"). A task counts when it ended `failed` (not
+  `upstream_failed`); a mapped task counts once per run. The health API adds
+  `failing_tasks`, `failing_tasks_total` and `failing_streak`. One bounded,
+  read-only query; no new permissions, and not part of the score.
 - **Findings on pull requests and in code scanning** (#103). `dagwick check`
   has a new `--format` option:
   - `--format github` prints GitHub Actions annotations, so problems show

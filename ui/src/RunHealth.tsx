@@ -1,5 +1,6 @@
 import { fetchHealth, useLoad } from "./api";
-import type { RunHealth as Health } from "./types";
+import { AirflowLink } from "./components";
+import type { FailingStreak, FailingTask, RunHealth as Health } from "./types";
 
 export function duration(seconds: number): string {
   if (seconds < 60) return `${Math.round(seconds)} s`;
@@ -26,10 +27,31 @@ export function RunHealth({ dagId }: { dagId: string }) {
   const { data, error } = useLoad((s) => fetchHealth(dagId, s), [dagId]);
   if (error) return null;
   if (!data) return null;
-  return <HealthPanel health={data} />;
+  return <HealthPanel health={data} dagId={dagId} />;
 }
 
-export function HealthPanel({ health, now }: { health: Health; now?: number }) {
+/** Airflow UI path to a task instance's log (its page opens on Logs), for the given try. */
+export function logPath(dagId: string, task: FailingTask): string {
+  const e = encodeURIComponent;
+  let path = `/dags/${e(dagId)}/runs/${e(task.last_run_id)}/tasks/${e(task.task_id)}`;
+  if (task.last_map_index !== null) path += `/mapped/${task.last_map_index}`;
+  return task.last_try_number ? `${path}?try_number=${task.last_try_number}` : path;
+}
+
+export function day(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+export function streakText(streak: FailingStreak): string {
+  const runs = streak.runs === 1 ? "last run" : `last ${streak.runs} runs`;
+  return streak.since ? `Failing since ${day(streak.since)}, ${runs}` : `Failing: ${runs}`;
+}
+
+export function failuresText(task: FailingTask, failed: number): string {
+  return `${task.failed_runs} of ${failed} ${failed === 1 ? "failure" : "failures"}`;
+}
+
+export function HealthPanel({ health, now, dagId }: { health: Health; now?: number; dagId?: string }) {
   const h = health;
   return (
     <section className="dagwick-health" aria-label="Run health">
@@ -67,7 +89,37 @@ export function HealthPanel({ health, now }: { health: Health; now?: number }) {
           />
         </div>
       )}
+      {h.runs > 0 && <FailingTasks health={h} dagId={dagId} now={now} />}
     </section>
+  );
+}
+
+function FailingTasks({ health, dagId, now }: { health: Health; dagId?: string; now?: number }) {
+  const tasks = health.failing_tasks ?? [];
+  const streak = health.failing_streak;
+  if (!tasks.length && !streak) return null;
+  const more = (health.failing_tasks_total ?? tasks.length) - tasks.length;
+  return (
+    <div className="dagwick-failing" aria-label="Failing tasks">
+      {streak && <p className="dagwick-failing-streak">{streakText(streak)}</p>}
+      {tasks.length > 0 && (
+        <ul className="dagwick-failing-list">
+          {tasks.map((t) => (
+            <li key={t.task_id}>
+              <code>{t.task_id}</code>
+              <span>{failuresText(t, health.failed)}</span>
+              {t.last_failed && <span className="dagwick-muted">last failed {ago(t.last_failed, now)}</span>}
+              {dagId && <AirflowLink to={logPath(dagId, t)}>Log</AirflowLink>}
+            </li>
+          ))}
+          {more > 0 && (
+            <li className="dagwick-muted">
+              and {more} more {more === 1 ? "task" : "tasks"}
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
   );
 }
 
