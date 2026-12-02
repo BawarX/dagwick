@@ -18,6 +18,22 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Adopt Dagwick in a repository that already has problems** (#104).
+  `dagwick check --write-baseline dagwick-baseline.json` records the problems
+  found today, and `dagwick check --baseline dagwick-baseline.json` then shows
+  and fails on only the problems that are not in it.
+  - A problem is matched by its DAG, its check and what it is about (a task,
+    an import, the kind of secret), never by line number, so editing a DAG
+    file doesn't break the baseline.
+  - Fixed problems are listed as "can be removed from the baseline", so it
+    only shrinks. `--write-baseline` updates only the DAGs it checks, so it is
+    safe to run on one file.
+  - The file is sorted JSON with one problem per line, so changes to it are
+    easy to review.
+  - It works with every `--format` and with the `dagwick` pre-commit hook
+    (`args: [--baseline, dagwick-baseline.json]`). A new fuzz target feeds the
+    reader random files. See "Adopt it in an existing repository" in
+    `docs/linting.md`.
 - **Acks that expire** (#106). An ack comment can end on a date:
   `# dagwick: ack retries -- waiting on idempotent loader, until 2027-03-01`.
   After that day the check counts again, and the DAG tab and `dagwick check`

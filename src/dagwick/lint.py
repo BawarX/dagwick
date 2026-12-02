@@ -21,7 +21,7 @@ import ast
 import re
 import tokenize
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import StringIO
 from typing import Any
 
@@ -81,6 +81,9 @@ class Diagnostic:
     # without its line numbers, or "" for the DAG as a whole. Never measured values,
     # line numbers or source code: a line of code can hold a secret.
     subject: str = ""
+    # The finding's item as the check wrote it ("" for the DAG as a whole), so a
+    # problem can be shown as the check reported it. Not compared.
+    item: str = field(default="", compare=False)
 
 
 Position = tuple[int, int]  # 1-based line and column
@@ -276,7 +279,11 @@ def diagnostics(report: dict[str, Any], loc: Locator, fixable: dict[str, str]) -
                 line, col = loc.task(item, dag_id)
                 message = f"{problem}: `{item}`"
                 subject = item
-            found.append(Diagnostic(line=line, col=col, message=message, subject=subject, **common))
+            found.append(
+                Diagnostic(
+                    line=line, col=col, message=message, subject=subject, item=item, **common
+                )
+            )
     return found
 
 
