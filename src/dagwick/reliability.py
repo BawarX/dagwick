@@ -1,14 +1,18 @@
-"""Run reliability (#165): the time runs lose to waiting and to retries (#168).
+"""Run reliability (#165): what decides a run's duration, and the time runs lose.
 
-A run that ends green can still lose minutes a day to tasks waiting for a pool slot
-or a worker, and to tries that fail and wait out their ``retry_delay``. Airflow shows
-each try on its own and never adds this up. ``time_lost`` does, counting only the
-critical path (#170): waiting off the path doesn't delay the run, and counting it
-would add up parallel branches twice.
+- ``critical_path`` (#170): a long task isn't a problem when it runs beside the slow
+  chain. The critical path is the chain of tasks that decided a run's duration; Airflow
+  draws a run's bars but never says which ones those are.
+- ``time_lost`` (#168): a run that ends green can still lose minutes a day to tasks
+  waiting for a pool slot or a worker, and to tries that fail and wait out their
+  ``retry_delay``. Airflow shows each try on its own and never adds this up. Only the
+  critical path counts: waiting off it doesn't delay the run, and counting it would
+  add up parallel branches twice.
 
-Everything here is a pure function over plain records (``Run``, ``Try``, ``Limits``)
-with no Airflow or database imports, so each rule is tested with plain values. Only
-``pool_slots`` reads the database (read-only, lazy imports). Not part of the score.
+Everything here is a pure function over plain records (``Run``, ``Try``, ``Graph``,
+``Limits``) with no Airflow or database imports, so each rule is tested with plain
+values. Only ``pool_slots`` reads the database (read-only, lazy imports). Not part of
+the score.
 
 What Airflow 3 records for each try (checked on real runs of 3.4 and in the 3.1
 source; ``tests/test_reliability.py`` has the cases):
@@ -69,6 +73,7 @@ class Run:
     state: str
     start: datetime | None = None
     end: datetime | None = None
+    version: str | None = None  # the DAG version it ran, to pick its task graph
 
 
 @dataclass(frozen=True)
@@ -88,6 +93,8 @@ class Try:
     pool: str | None = None
     pool_slots: int = 1
     rescheduled: bool = False  # it has rows in task_reschedule: a sensor in reschedule mode
+    # The earliest start_date of those rows: its row's start_date is only its last poke.
+    first_poke: datetime | None = None
 
     @cached_property
     def seconds(self) -> tuple[float | None, float | None, float | None, float | None]:
@@ -474,6 +481,13 @@ def _rescheduled_sensors(all_chains: Mapping[Key, Sequence[Try]]) -> list[dict[s
     return [{"task_id": task_id, "runs": len(runs[task_id])} for task_id in sorted(runs)]
 
 
+def _by_run(all_chains: Mapping[Key, list[Try]]) -> dict[str, dict[Key, list[Try]]]:
+    by_run: dict[str, dict[Key, list[Try]]] = defaultdict(dict)
+    for key, chain in all_chains.items():
+        by_run[key[0]][key] = chain
+    return by_run
+
+
 def _empty(reason: str, measured: int, window_runs: int) -> dict[str, Any]:
     return {
         "seconds": None,
@@ -528,9 +542,7 @@ def time_lost(
     queued = sum(1 for t in on_worker if t.queued is not None)
     no_queue_times = bool(on_worker) and queued < MIN_QUEUE_TIME_SHARE * len(on_worker)
 
-    by_run: dict[str, dict[Key, list[Try]]] = defaultdict(dict)
-    for key, chain in all_chains.items():
-        by_run[key[0]][key] = chain
+    by_run = _by_run(all_chains)
     total = Loss()
     per_task: dict[str, Loss] = defaultdict(Loss)
     task_runs: Counter[str] = Counter()
@@ -595,6 +607,371 @@ def time_lost(
         "left_out": {"deferred": left_out["deferred"], "no_queue_time": left_out["no_queue_time"]},
         "reason": "no_queue_times" if no_queue_times else None,
     }
+
+
+# --- The critical path of a typical run (#170) ---------------------------------------
+
+RECENT_DAYS = 7  # the typical run comes from the last week, when a run succeeded in it
+# A task on the critical path in at least this share of runs is drawn as critical, even
+# when the run shown took another path.
+CRITICAL_SHARE_PCT = 50.0
+
+
+@dataclass(frozen=True)
+class Graph:
+    """A DAG's task dependencies, from its serialized form (see ``task_graph``)."""
+
+    upstream: Mapping[str, frozenset[str]] = field(default_factory=dict)  # by task_id
+    groups: Mapping[str, str] = field(default_factory=dict)  # task_id -> its task group
+    setup: frozenset[str] = frozenset()
+    teardown: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class _Node:
+    """One task in one run, all its instances (map indexes) as one bar."""
+
+    task_id: str
+    instances: tuple[Sequence[Try], ...]
+    start: float  # the first start of any instance (a sensor's first poke)
+    end: float  # the last end of any instance
+
+    @property
+    def duration(self) -> float:
+        return self.end - self.start
+
+
+def _first_start(chain: Sequence[Try]) -> float:
+    start = chain[0].seconds[2] or 0.0  # chains() keeps only tries that started
+    poke = _ts(chain[0].first_poke)
+    return start if poke is None else min(poke, start)
+
+
+def _nodes(run_chains: Mapping[Key, Sequence[Try]]) -> dict[str, _Node]:
+    by_task: dict[str, list[Sequence[Try]]] = defaultdict(list)
+    for (_, task_id, _), chain in run_chains.items():
+        by_task[task_id].append(chain)
+    return {
+        task_id: _Node(
+            task_id,
+            tuple(instances),
+            min(_first_start(c) for c in instances),
+            max(_finish(c)[0] for c in instances),
+        )
+        for task_id, instances in by_task.items()
+    }
+
+
+def _held_by(node: _Node, nodes: Mapping[str, _Node], graph: Graph) -> list[_Node]:
+    """The upstream tasks that ran and had ended when this one started: the ones that
+    could have held it up."""
+    return [
+        nodes[u]
+        for u in graph.upstream.get(node.task_id, ())
+        if u in nodes and nodes[u].end <= node.start + SKEW_SECONDS
+    ]
+
+
+def _rank(node: _Node) -> tuple[float, float, str]:
+    return (node.end, node.duration, node.task_id)  # the last to end; ties: the longer
+
+
+def path_of(run_chains: Mapping[Key, Sequence[Try]], graph: Graph) -> list[str]:
+    """One run's critical path, first task first: the tasks that decided its run time.
+
+    Walk back from the task that finished last: at each step, to the upstream task
+    that finished last (it held this one up), until a task that nothing held up. Ties
+    go to the longer-running task. A mapped task is one node, from its first start to
+    its last end. ``run_chains`` are one run's task instances, from ``chains``.
+    """
+    nodes = _nodes(run_chains)
+    if not nodes:
+        return []
+    node = max(nodes.values(), key=_rank)
+    path = [node.task_id]
+    while held := [n for n in _held_by(node, nodes, graph) if n.task_id not in path]:
+        node = max(held, key=_rank)
+        path.append(node.task_id)
+    return path[::-1]
+
+
+def _graph_for(run: Run, graph: Graph, graphs: Mapping[str, Graph] | None) -> Graph:
+    """The graph of the DAG version the run used when it is known, else the latest."""
+    if graphs and run.version is not None and run.version in graphs:
+        return graphs[run.version]
+    return graph
+
+
+def run_paths(
+    runs: Sequence[Run],
+    tries: Iterable[Try],
+    graph: Graph,
+    graphs: Mapping[str, Graph] | None = None,
+) -> dict[str, list[str]]:
+    """run_id -> its critical path (``path_of``), for every run with tries: the
+    ``paths`` that ``time_lost`` counts. ``graphs`` maps DAG versions to their graphs;
+    a run of a version not in it uses ``graph``, the latest."""
+    by_run = _by_run(chains(tries, runs))
+    return {
+        r.run_id: path_of(by_run[r.run_id], _graph_for(r, graph, graphs))
+        for r in runs
+        if by_run.get(r.run_id)
+    }
+
+
+def representative_run(runs: Iterable[Run], now: datetime) -> tuple[Run | None, bool]:
+    """The run that stands for a typical run, and whether it is a fallback.
+
+    The successful run of the last RECENT_DAYS whose duration is closest to their
+    median; the newest on a tie. A real run, so every bar links to a real task
+    instance. When no run succeeded that recently, the same over all ``runs``, and the
+    second value is True.
+    """
+    ok = [r for r in runs if _state(r.state) == "success" and r.start and r.end]
+    since = (_ts(now) or 0.0) - RECENT_DAYS * 86400
+    recent = [r for r in ok if (_ts(r.end) or 0.0) >= since]
+    pool = recent or ok
+    if not pool:
+        return None, False
+    took = {r.run_id: (_ts(r.end) or 0.0) - (_ts(r.start) or 0.0) for r in pool}
+    middle = statistics.median(took.values())
+    best = min(pool, key=lambda r: (abs(took[r.run_id] - middle), -(_ts(r.end) or 0.0)))
+    return best, not recent
+
+
+def _slack(nodes: Mapping[str, _Node], graph: Graph) -> dict[str, float]:
+    """How much later each task could have finished without delaying the run: its
+    latest finish minus its actual finish. Zero on the critical path.
+
+    The latest finish works back from the run's last end, through the tasks each task
+    could have held up, keeping how long each of those took from the moment it could
+    start (its own run time, waiting and retries).
+    """
+    last = max(n.end for n in nodes.values())
+    held = {t: _held_by(n, nodes, graph) for t, n in nodes.items()}
+    holds: dict[str, list[str]] = defaultdict(list)
+    for t, ups in held.items():
+        for u in ups:
+            holds[u.task_id].append(t)
+    ready = {t: max((u.end for u in ups), default=nodes[t].start) for t, ups in held.items()}
+    latest: dict[str, float] = {}
+    pending = {t: len(holds[t]) for t in nodes}
+    todo = [t for t, n in pending.items() if n == 0]
+    while todo:  # each task after every task it could have held up
+        t = todo.pop()
+        latest[t] = min(
+            (latest[d] - (nodes[d].end - ready[d]) for d in holds[t]),
+            default=last,
+        )
+        for u in held[t]:
+            pending[u.task_id] -= 1
+            if pending[u.task_id] == 0:
+                todo.append(u.task_id)
+    return {t: max(at - nodes[t].end, 0.0) for t, at in latest.items()}
+
+
+def _merged(spans: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Overlapping spans as one: a mapped task's instances fail and wait side by side."""
+    merged: list[tuple[float, float]] = []
+    for start, end in sorted(s for s in spans if s[0] < s[1]):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _takeaway(
+    nodes: Mapping[str, _Node], path: Sequence[str], took: float, pct: Mapping[str, float]
+) -> dict[str, Any]:
+    """One sentence about the longest task: would making it faster make runs faster?
+
+    On this run's path, it is that much of the run. Never on the path, it saves
+    nothing. On the path in only some runs (``pct``: % of runs), it saves time only in
+    those, so the sentence says how many.
+    """
+    longest = max(nodes.values(), key=lambda n: (n.duration, n.task_id))
+    task_id = longest.task_id
+    share = round(longest.duration / took * 100) if took > 0 else 100
+    if task_id in path:
+        kind, text = "longest_on_path", f"is {share} % of the run and on the critical path."
+    elif not pct.get(task_id):
+        kind = "longest_off_path"
+        text = "is the longest task but off the critical path: optimising it saves 0 s."
+    else:
+        kind = "longest_sometimes_on_path"
+        text = f"is the longest task, on the critical path in {pct[task_id]:g} % of runs."
+    return {"kind": kind, "task_id": task_id, "share_pct": share, "text": f"`{task_id}` {text}"}
+
+
+def _no_path(reason: str) -> dict[str, Any]:
+    return {
+        "run_id": None,
+        "start": None,
+        "duration_seconds": None,
+        "version": None,
+        "fallback": False,
+        "runs": 0,
+        "path": [],
+        "tasks": [],
+        "takeaway": None,
+        "reason": reason,
+    }
+
+
+def critical_path(
+    runs: Sequence[Run],
+    tries: Iterable[Try],
+    graph: Graph,
+    now: datetime,
+    graphs: Mapping[str, Graph] | None = None,
+) -> dict[str, Any]:
+    """The Run reliability section "critical path of a typical run" (#170).
+
+    One real run (``representative_run``) as rows for a Gantt chart, each task marked
+    on or off its critical path. Across the successful ``runs``, the share of runs
+    each task was on the path in; a task on it in CRITICAL_SHARE_PCT of them is
+    ``critical`` even when this run took another path. Off the path, ``slack`` is how
+    much longer a task could have run before it delayed the run. ``graph`` is the DAG's
+    latest task graph and ``graphs`` the graphs of older DAG versions, by version.
+
+    Times are seconds after the run's start. ``reason`` is None, or
+    "no_successful_runs" when no run with tries succeeded.
+    """
+    runs = list(runs)
+    by_run = _by_run(chains(tries, runs))
+    run, fallback = representative_run([r for r in runs if by_run.get(r.run_id)], now)
+    if run is None:
+        return _no_path("no_successful_runs")
+    run_graph = _graph_for(run, graph, graphs)
+    nodes = _nodes(by_run[run.run_id])
+    path = path_of(by_run[run.run_id], run_graph)
+
+    ran: Counter[str] = Counter()
+    on_path: Counter[str] = Counter()
+    typical = [r for r in runs if _state(r.state) == "success" and by_run.get(r.run_id)]
+    for r in typical:
+        ran.update({task_id for (_, task_id, _) in by_run[r.run_id]})
+        same = r.run_id == run.run_id
+        on_path.update(path if same else path_of(by_run[r.run_id], _graph_for(r, graph, graphs)))
+    pct = {t: round(on_path[t] / ran[t] * 100, 1) for t in nodes}  # the run is in `typical`
+    slack = _slack(nodes, run_graph)
+    origin = _ts(run.start) or 0.0
+    took = (_ts(run.end) or origin) - origin
+
+    def at(seconds: float) -> float:
+        return round(seconds - origin, 1)
+
+    def row(node: _Node) -> dict[str, Any]:
+        instances = node.instances
+        last = held_up(instances)[-1]
+        wait = waiting(min(instances, key=_first_start)[0])
+        failed = _merged(
+            (t.seconds[2] or 0.0, t.seconds[3] or 0.0) for c in instances for t in c[:-1]
+        )
+        between = _merged(  # retry_delay, then waiting to start again
+            (done.seconds[3] or 0.0, again.seconds[2] or 0.0)
+            for c in instances
+            for done, again in zip(c, c[1:], strict=False)
+        )
+        gaps = _merged(
+            [(t.seconds[2] or 0.0, _fired(t) or 0.0) for c in instances for t in c if deferred(t)]
+            + [
+                (_ts(t.first_poke) or 0.0, t.seconds[2] or 0.0)
+                for c in instances
+                for t in c
+                if t.first_poke is not None
+            ]
+        )
+        on = node.task_id in path
+        known_slack = slack.get(node.task_id)
+        return {
+            "task_id": node.task_id,
+            "group": run_graph.groups.get(node.task_id),
+            "start": at(node.start),
+            "end": at(node.end),
+            "waiting": None if wait is None else round(wait.total, 1),
+            "failed": [[at(s), at(e)] for s, e in failed],
+            "between_tries": [[at(s), at(e)] for s, e in between],
+            "gaps": [[at(s), at(e)] for s, e in gaps],
+            "tries": max(len(c) for c in instances),
+            "mapped": len(instances) if any(c[0].map_index >= 0 for c in instances) else None,
+            "map_index": last.map_index,
+            "try_number": last.try_number,
+            "state": _state(last.state),
+            "on_path": on,
+            "critical": on or pct[node.task_id] >= CRITICAL_SHARE_PCT,
+            "on_path_pct": pct[node.task_id],
+            "slack": None if on or known_slack is None else round(known_slack, 1),
+            "setup": node.task_id in run_graph.setup,
+            "teardown": node.task_id in run_graph.teardown,
+        }
+
+    return {
+        "run_id": run.run_id,
+        "start": datetime.fromtimestamp(origin, timezone.utc).isoformat(),
+        "duration_seconds": round(took, 1),
+        "version": run.version,
+        "fallback": fallback,
+        "runs": len(typical),
+        "path": path,
+        "tasks": [row(n) for n in sorted(nodes.values(), key=lambda n: (n.start, n.task_id))],
+        "takeaway": _takeaway(nodes, path, took, pct),
+        "reason": None,
+    }
+
+
+def task_graph(data: Any) -> Graph:
+    """The task dependencies of a serialized DAG: the plain dict the api-server
+    stores, so no DAG code runs. Each task's upstream tasks, its task group, and which
+    tasks are setup or teardown tasks."""
+    try:
+        dag = data["dag"]
+        tasks = dag.get("tasks") or []
+    except (KeyError, TypeError, AttributeError):
+        return Graph()
+    upstream: dict[str, set[str]] = defaultdict(set)
+    setup, teardown = set(), set()
+    for task in tasks:
+        body = task.get("__var", task) if isinstance(task, dict) else None
+        if not isinstance(body, dict) or not isinstance(body.get("task_id"), str):
+            continue
+        task_id = body["task_id"]
+        upstream.setdefault(task_id, set())  # a task with no upstream is still a task
+        downstream = body.get("downstream_task_ids")
+        for down in downstream if isinstance(downstream, list) else []:
+            if isinstance(down, str):
+                upstream[down].add(task_id)
+        if body.get("is_setup") is True or body.get("_is_setup") is True:
+            setup.add(task_id)
+        if body.get("is_teardown") is True or body.get("_is_teardown") is True:
+            teardown.add(task_id)
+    groups: dict[str, str] = {}
+    todo: list[tuple[Any, str | None]] = [(dag.get("task_group"), None)]
+    while todo:
+        group, group_id = todo.pop()
+        if not isinstance(group, dict):
+            continue
+        children = group.get("children")
+        for child in children.values() if isinstance(children, dict) else []:
+            if not isinstance(child, list | tuple) or len(child) != 2:
+                continue
+            kind, value = child
+            if kind == "taskgroup" and isinstance(value, dict):
+                name = value.get("_group_id")
+                if not isinstance(name, str) or not name:
+                    continue
+                # Stored by its own name; its id is prefixed like Airflow's TaskGroup.group_id.
+                prefixed = group_id and group.get("prefix_group_id", True) is not False
+                todo.append((value, f"{group_id}.{name}" if prefixed else name))
+            elif kind == "operator" and isinstance(value, str) and group_id:
+                groups[value] = group_id
+    return Graph(
+        {t: frozenset(u) for t, u in upstream.items()},
+        groups,
+        frozenset(setup),
+        frozenset(teardown),
+    )
 
 
 def _positive(value: Any) -> int | None:

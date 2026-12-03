@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from conftest import DagSerialization
+from conftest import DagSerialization, probe
 
 from dagwick.reliability import (
     WAITS_LONGER_MIN_SECONDS,
@@ -508,18 +508,9 @@ def test_pool_slots_reads_the_pool_table(airflow_db):
 
 
 def _probe(dag_id):
-    """time_lost on real rows Airflow 3.4.0 wrote (see the file's "about")."""
-    probe = json.loads((HERE / "golden" / "reliability_probe.json").read_text(encoding="utf-8"))
-    dag = probe["dags"][dag_id]
-
-    def when(value):
-        return None if value is None else datetime.fromisoformat(value)
-
-    runs = [Run(r["run_id"], r["state"], when(r["start"]), when(r["end"])) for r in dag["runs"]]
-    times = ("scheduled", "queued", "start", "end")
-    tries = [Try(**{**t, **{k: when(t[k]) for k in times}}) for t in dag["tries"]]
-    limits = Limits(**dag["limits"])
-    return time_lost(runs, tries, dag["paths"], limits=limits, pools=probe["pools"])
+    """time_lost on real rows Airflow 3.4.0 wrote (see conftest.probe)."""
+    rows = probe(dag_id)
+    return time_lost(rows.runs, rows.tries, rows.paths, limits=rows.limits, pools=rows.pools)
 
 
 def test_real_runs_a_one_slot_pool_is_waiting_before_the_task_is_queued(schema):

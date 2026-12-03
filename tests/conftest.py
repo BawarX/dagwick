@@ -6,7 +6,10 @@ import tempfile
 os.environ.setdefault("AIRFLOW_HOME", tempfile.mkdtemp(prefix="dagwick-test-"))
 os.environ.setdefault("AIRFLOW__CORE__LOAD_EXAMPLES", "False")
 
+import json  # noqa: E402
+from datetime import datetime  # noqa: E402
 from pathlib import Path  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 
 import pytest  # noqa: E402
 
@@ -48,6 +51,27 @@ def average():
 @pytest.fixture(scope="session")
 def dim():
     return _serialized("dim_dag.py")
+
+
+def probe(dag_id: str) -> SimpleNamespace:
+    """Real runs and tries Airflow 3.4.0 wrote for a probe DAG (golden/reliability_probe.json,
+    whose "about" says what each DAG does), as dagwick.reliability records."""
+    from dagwick.reliability import Limits, Run, Try
+
+    data = json.loads((Path(__file__).parent / "golden" / "reliability_probe.json").read_text())
+    dag = data["dags"][dag_id]
+
+    def when(value):
+        return None if value is None else datetime.fromisoformat(value)
+
+    times = ("scheduled", "queued", "start", "end", "first_poke")
+    return SimpleNamespace(
+        runs=[Run(r["run_id"], r["state"], when(r["start"]), when(r["end"])) for r in dag["runs"]],
+        tries=[Try(**{**t, **{k: when(t[k]) for k in times if k in t}}) for t in dag["tries"]],
+        limits=Limits(**dag["limits"]),
+        paths=dag["paths"],
+        pools=data["pools"],
+    )
 
 
 @pytest.fixture
