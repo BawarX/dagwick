@@ -44,6 +44,9 @@ in a browser at 1280 × 640 and take a screenshot (or use headless Chrome with
   author** before it is merged, even small or docs-only ones. `CODEOWNERS`
   requests two reviewers automatically.
 - **CI, CodeQL and Fuzz** run on every pull request and must pass.
+- Approved pull requests go through the **merge queue**: choose **Merge when
+  ready** and GitHub tests the PR on top of the latest `dev` and merges it.
+  You do not need to click **Update branch**.
 - The reviewer checks the rules above: tests for behaviour changes, no new
   runtime dependencies, nothing that writes to Airflow or calls the network,
   and a `CHANGELOG.md` entry for user-facing changes.
