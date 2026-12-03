@@ -12,8 +12,8 @@ from dagwick.health import (
     Freshness,
     describe,
     duration_text,
-    estimate_freshness,
-    failing_tasks,
+    failing_input,
+    failures,
     freshness_input,
     run_strip,
     summarise,
@@ -49,7 +49,18 @@ def daily(states, minutes=12, tasks=None, first_hours_ago=2):
     ]
 
 
+def failed_input(runs):
+    """What #148's ``failures`` makes of the runs' ``failed_task``, as the verdict reads it."""
+    rows = [
+        (r["run_id"], r["failed_task"], None, 1, r["end"])
+        for r in runs
+        if r["state"] == "failed" and r["failed_task"]
+    ]
+    return failures([(r["run_id"], r["state"], r["end"]) for r in runs], rows)
+
+
 def judge(runs, retried=0, finished=100, **inputs):
+    inputs.setdefault("failing", failing_input(failed_input(runs)))
     return verdict(
         runs,
         summarise([(r["state"], r["start"], r["end"]) for r in runs], finished, retried, NOW),
@@ -134,26 +145,30 @@ def test_last_run_failed_once():
     }
 
 
-def test_stale_when_the_last_success_is_two_runs_late():
-    v = judge(daily("s" * 10, first_hours_ago=72))
-    assert v == {
+def stale(days_ago, interval):
+    return Freshness(NOW - timedelta(days=days_ago), interval, stale=True)
+
+
+@pytest.mark.parametrize(
+    ("interval", "text"),
+    [
+        (86400, "last success 3 days ago; it runs daily."),
+        (3600, "last success 3 days ago; it runs hourly."),
+        (300, "last success 3 days ago; it runs every 5 min."),
+        (6 * 3600, "last success 3 days ago; it runs every 6 h."),
+        (7 * 86400, "last success 3 days ago; it runs weekly."),
+    ],
+)
+def test_stale_says_how_often_it_runs(interval, text):
+    assert judge(daily("s" * 10), freshness=stale(3, interval)) == {
         "kind": "stale",
         "label": "Stale",
-        "text": "last success 3 days ago; it usually runs daily.",
+        "text": text,
     }
 
 
-def test_not_stale_within_the_grace_period_of_a_frequent_dag():
-    # Every 5 minutes: two gaps would be 10 minutes, but stale needs a gap plus an hour.
-    late = [run("success", (25 + 5 * i) / 60, 1) for i in range(10)]
-    assert judge(late)["kind"] == "healthy"
-    stopped = [run("success", (70 + 5 * i) / 60, 1) for i in range(10)]
-    assert judge(stopped)["text"] == "last success 1 h ago; it usually runs every 5 min."
-
-
-def test_stale_reads_the_schedule_from_the_gaps():
-    hourly = [run("success", 5 + i, 1) for i in range(10)]
-    assert judge(hourly)["text"] == "last success 5 h ago; it usually runs hourly."
+def test_no_freshness_means_no_stale_verdict():
+    assert judge(daily("s" * 10, first_hours_ago=24 * 20))["kind"] == "healthy"
 
 
 def test_getting_slower():
@@ -173,7 +188,7 @@ def test_getting_faster_is_healthy():
 
 
 def test_rules_are_checked_in_order_broken_before_stale():
-    v = judge(daily("ff" + "s" * 5, first_hours_ago=100))
+    v = judge(daily("ff" + "s" * 5, first_hours_ago=100), freshness=stale(4, 86400))
     assert v["kind"] == "broken"
 
 
@@ -210,6 +225,14 @@ def test_describe_adds_verdict_and_strip_to_the_summary():
     assert h["runs"] == 5 and h["verdict"]["kind"] == "healthy" and len(h["strip"]) == 5
 
 
+def test_describe_reads_the_failing_tasks():
+    runs = daily("ff" + "s" * 5, tasks={0: "load_orders", 1: "load_orders"})
+    no_tasks = describe(runs, 10, 0, NOW)["verdict"]["text"]
+    assert no_tasks == "the last 2 runs failed."
+    named = describe(runs, 10, 0, NOW, None, failed_input(runs))["verdict"]["text"]
+    assert named == "the last 2 runs failed in `load_orders`."
+
+
 class _Result:
     def __init__(self, rows):
         self.rows = rows
@@ -222,7 +245,7 @@ class _Result:
 
 
 class _Session:
-    """Answers dag_health's queries in order: runs, failed tasks, task counts."""
+    """Answers dag_health's queries in order: runs, task counts, failed tasks."""
 
     def __init__(self, *answers):
         self.answers = list(answers)
@@ -247,13 +270,13 @@ def test_dag_health_finds_the_first_failed_task_of_each_failed_run(monkeypatch):
         ("r2", "failed", at(27), at(26)),
         ("r1", "success", at(51), at(50)),
     ]
-    tasks = [
-        ("r3", "load_orders", at(2.5)),
-        ("r3", "notify", at(2.1)),  # failed later: a consequence, not the cause
-        ("r2", "load_orders", None),
-        ("r2", "extract_api", at(26.5)),
+    tasks = [  # (run_id, task_id, map_index, try_number, end_date), as #148 reads them
+        ("r3", "notify", -1, 1, at(2.1)),  # failed after load_orders: a consequence
+        ("r3", "load_orders", -1, 2, at(2.5)),
+        ("r2", "extract_api", -1, 1, at(26.5)),
+        ("r2", "load_orders", -1, 1, None),
     ]
-    session = _Session(runs, tasks, [(9, 1)])
+    session = _Session(runs, [(9, 1)], tasks)
 
     @contextmanager
     def create_session():
@@ -264,11 +287,16 @@ def test_dag_health_finds_the_first_failed_task_of_each_failed_run(monkeypatch):
     h = dag_health("demo", now=NOW)
     assert [s["failed_task"] for s in h["strip"]] == [None, "extract_api", "load_orders"]
     assert [s["run_id"] for s in h["strip"]] == ["r1", "r2", "r3"]
-    assert h["verdict"]["kind"] == "broken"
+    assert h["verdict"] == {
+        "kind": "broken",
+        "label": f"Broken since {(NOW - timedelta(hours=26)).day} {NOW:%b}",
+        "text": "the last 2 runs failed in `load_orders`.",
+    }
+    assert h["failing_tasks"][0]["task_id"] == "load_orders"  # #148's own output stays
     assert h["tasks_retried"] == 1 and h["runs"] == 3
 
 
-# The inputs that #149 (freshness) and #148 (failing tasks) are meant to provide.
+# The inputs from #149 (freshness) and #148 (failing tasks).
 
 
 def test_stale_from_a_freshness_input():
@@ -317,7 +345,7 @@ def test_freshness_input_reads_what_the_freshness_module_returns():
     assert manual.no_schedule_reason == "manual" and manual.stale is False
 
 
-def test_describe_uses_the_schedule_freshness_and_falls_back_to_the_estimate():
+def test_describe_uses_the_schedule_freshness():
     runs = daily("s" * 10, first_hours_ago=72)  # 3 days late for a daily DAG
     weekly = {
         "last_success": runs[0]["end"].isoformat(),
@@ -328,11 +356,13 @@ def test_describe_uses_the_schedule_freshness_and_falls_back_to_the_estimate():
         "is_paused": False,
     }
     assert describe(runs, 10, 0, NOW, weekly)["verdict"]["kind"] == "healthy"
-    estimated = describe(runs, 10, 0, NOW, None)["verdict"]
-    assert estimated["text"] == "last success 3 days ago; it usually runs daily."
+    daily_ = {**weekly, "expected_interval_seconds": 86400.0, "stale": True}
+    assert describe(runs, 10, 0, NOW, daily_)["verdict"]["text"] == (
+        "last success 3 days ago; it runs daily."
+    )
 
 
-def test_a_freshness_input_that_is_not_stale_wins_over_the_estimate():
+def test_a_late_run_is_not_stale_when_the_schedule_says_so():
     fresh = Freshness(NOW - timedelta(days=3), 7 * 86400, stale=False)
     assert judge(daily("s" * 10, first_hours_ago=72), freshness=fresh)["kind"] == "healthy"
 
@@ -347,40 +377,31 @@ def test_stale_without_a_known_interval_leaves_out_how_often():
     assert judge(daily("s" * 5), freshness=fresh)["text"] == "last success 3 days ago."
 
 
-def test_estimate_freshness_counts_missed_runs():
-    fresh = estimate_freshness(daily("s" * 10, first_hours_ago=72), NOW)
-    assert fresh.stale is True and fresh.expected_interval_seconds == 86400
-    assert fresh.missed_runs == 2 and fresh.last_success == NOW - timedelta(hours=72)
-    assert estimate_freshness(daily("ss"), NOW) == Freshness(
-        NOW - timedelta(hours=2), None, False, estimated=True
-    )
-
-
 def test_flaky_from_a_failing_task_input():
     runs = daily("sssfs" * 6)
-    for r in runs:
-        r.pop("failed_task")  # #148 provides the tasks, not the runs
-    failing = [FailingTask("extract_api", 5, 5 / 6, log_url="http://x/log")]
+    failing = [FailingTask("extract_api", 5, 5 / 6)]
     v = judge(runs, failing=failing)
     assert v["text"] == (
         "fails about 1 run in 5, almost always in `extract_api`, and recovers on the next run."
     )
 
 
-def test_broken_names_the_task_from_the_input_when_runs_have_none():
+def test_broken_and_last_failed_name_the_task_of_the_streak():
     runs = daily("fff" + "s" * 5)
-    for r in runs:
-        r["failed_task"] = None
     failing = [
-        FailingTask("old_task", 9, 0.6, latest_run_id="elsewhere"),
-        FailingTask("load_orders", 3, 1.0, latest_run_id=runs[0]["run_id"]),
+        FailingTask("old_task", 9, 0.6, streak_runs=0),  # most failures, but not now
+        FailingTask("load_orders", 3, 0.25, streak_runs=3),
     ]
     assert judge(runs, failing=failing)["text"] == "the last 3 runs failed in `load_orders`."
+    once = [FailingTask("old_task", 9, 0.9), FailingTask("notify", 1, 0.1, streak_runs=1)]
+    v = judge(daily("f" + "s" * 29), failing=once)
+    assert v["text"] == "it failed in `notify`; all 29 runs before it succeeded."
 
 
-def test_failing_tasks_stand_in():
+def test_failing_input_reads_what_failures_returns():
     runs = daily("fsff", tasks={0: "a", 2: "a", 3: "b"})
-    assert failing_tasks(runs) == [
-        FailingTask("a", 2, 2 / 3, latest_run_id=runs[0]["run_id"]),
-        FailingTask("b", 1, 1 / 3, latest_run_id=runs[3]["run_id"]),
+    assert failing_input(failed_input(runs)) == [
+        FailingTask("a", 2, 0.667, streak_runs=1),  # #148 rounds share_pct to 0.1
+        FailingTask("b", 1, 0.333, streak_runs=0),
     ]
+    assert failing_input(None) == [] and failing_input({"failing_tasks": []}) == []

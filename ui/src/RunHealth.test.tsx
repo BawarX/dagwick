@@ -131,7 +131,7 @@ describe("health panel", () => {
     expect(runStrip).toBeLessThan(tiles);
   });
 
-  it("puts the freshness line under the verdict and the strip, above the tiles", () => {
+  it("reads verdict, strip, freshness, tiles, then the failing tasks", () => {
     const freshness = {
       scheduled: true,
       no_schedule_reason: null,
@@ -144,10 +144,32 @@ describe("health panel", () => {
       missed_since: null,
       is_paused: false,
     };
-    const html = renderToStaticMarkup(<HealthPanel health={{ ...HEALTH, freshness }} dagId="d" now={NOW} />);
-    const order = ["dagwick-verdict", "dagwick-strip", "dagwick-health-fresh", "dagwick-cats"].map((c) => html.indexOf(c));
+    const failing_tasks = [
+      {
+        task_id: "load_orders",
+        failed_runs: 1,
+        share_pct: 100,
+        streak_runs: 0,
+        last_failed: RUNS[1].end,
+        last_run_id: "r2",
+        last_map_index: null,
+        last_try_number: 1,
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <HealthPanel health={{ ...HEALTH, freshness, failing_tasks, failing_tasks_total: 1 }} dagId="d" now={NOW} />,
+    );
+    const order = ["dagwick-verdict", "dagwick-strip", "dagwick-health-fresh", "dagwick-cats", "dagwick-failing"].map((c) =>
+      html.indexOf(c),
+    );
     expect(order.every((at) => at > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("leaves the strip out without a DAG id to link to", () => {
+    const html = renderToStaticMarkup(<HealthPanel health={HEALTH} now={NOW} />);
+    expect(html).toContain("dagwick-verdict");
+    expect(html).not.toContain("dagwick-strip");
   });
 
   it("keeps the empty message when there are no runs", () => {

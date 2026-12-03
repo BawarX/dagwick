@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import math
 import statistics
-from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -20,13 +19,15 @@ STRIP_RUNS = 90  # squares in the run strip: three a day over the window, newest
 # Verdict rules (see ``verdict``).
 MIN_RUNS_FOR_VERDICT = 3
 BROKEN_STREAK = 2  # this many failed runs in a row, newest first, is "broken"
-STALE_FACTOR = 2  # no success for this many usual gaps between runs is "stale"
-STALE_GRACE = timedelta(hours=1)  # ... and for at least one gap plus this long
 FLAKY_MIN_FAILED = 2
 FLAKY_MIN_PCT = 5  # failed runs as a share of finished runs
 FLAKY_RETRY_PCT = 10  # tasks that needed a retry, when no run failed
 SLOWER_PCT = 25  # matches the warning on the "Typical run" tile
 RECOVERS_SHARE = 0.8
+TOP_FAILING_TASKS = 3  # culprit tasks shown in the Run health panel
+MAX_FAILED_TASKS = (
+    2000  # failed task instances read per DAG (mapped tasks can fail many times per run)
+)
 
 Run = tuple[str, datetime | None, datetime | None]
 
@@ -116,7 +117,7 @@ def _ago(delta: timedelta) -> str:
 
 
 def _every(seconds: float) -> str:
-    """How often a DAG runs, from the usual gap between its runs."""
+    """How often a DAG runs, from its expected interval."""
     hours = seconds / 3600
     if hours < 0.75:
         return f"every {max(round(seconds / 60), 1)} min"
@@ -137,12 +138,8 @@ def _day(when: datetime) -> str:
 
 @dataclass(frozen=True)
 class Freshness:
-    """Is the data fresh? The input to the "Stale" verdict.
-
-    Filled from the DAG's schedule by ``dagwick.freshness`` (#149, see
-    ``freshness_input``). When that cannot be read, ``estimate_freshness`` guesses it
-    from the gaps between runs and sets ``estimated``.
-    """
+    """Is the data fresh? The input to the "Stale" verdict, from ``dagwick.freshness``
+    (#149) through ``freshness_input``."""
 
     last_success: datetime | None
     expected_interval_seconds: float | None
@@ -150,7 +147,6 @@ class Freshness:
     missed_runs: int | None = None
     no_schedule_reason: str | None = None  # e.g. "manual": never stale
     is_paused: bool = False
-    estimated: bool = False
 
 
 def freshness_input(fresh: dict[str, Any] | None) -> Freshness | None:
@@ -170,55 +166,34 @@ def freshness_input(fresh: dict[str, Any] | None) -> Freshness | None:
 
 @dataclass(frozen=True)
 class FailingTask:
-    """A task that made runs fail in the window. The input to "Broken" and "Flaky".
-
-    #148 (failing tasks with log links) is meant to fill this, log link included.
-    Until it does, ``failing_tasks`` counts the first failed task of each failed run.
-    """
+    """A task that made runs fail. The input to "Broken", "Flaky" and "Last run failed",
+    from ``failures`` (#148) through ``failing_input``."""
 
     task_id: str
-    failures: int  # failed runs this task failed in
-    share: float  # failures / failed runs considered, 0..1
-    latest_run_id: str | None = None
-    log_url: str | None = None
+    failures: int  # failed runs in the window this task failed in
+    share: float  # failures / failed runs in the window, 0..1
+    streak_runs: int = 0  # runs of the current failing streak this task failed in
 
 
-def estimate_freshness(runs: Sequence[dict[str, Any]], now: datetime) -> Freshness:
-    """Fallback when the schedule cannot be read: the median gap between run ends.
-
-    Stale when there is no success for STALE_FACTOR gaps, and at least one gap plus
-    STALE_GRACE, so a DAG that runs every few minutes isn't stale after a slow run.
-    """
-    ends = sorted(_utc(r["end"]) for r in runs if r["end"] is not None)
-    gaps = [(b - a).total_seconds() for a, b in zip(ends, ends[1:], strict=False)]
-    interval = statistics.median(gaps) if len(gaps) >= MIN_RUNS_FOR_VERDICT - 1 else None
-    last_ok = next((_utc(r["end"]) for r in runs if r["state"] == "success" and r["end"]), None)
-    if not interval or last_ok is None:
-        return Freshness(last_ok, interval, stale=False, estimated=True)
-    late = max(STALE_FACTOR * interval, interval + STALE_GRACE.total_seconds())
-    since = (now - last_ok).total_seconds()
-    return Freshness(
-        last_ok,
-        interval,
-        stale=since > late,
-        missed_runs=max(int(since // interval) - 1, 0),
-        estimated=True,
-    )
-
-
-def failing_tasks(runs: Sequence[dict[str, Any]]) -> list[FailingTask]:
-    """Stand-in for #148: the first failed task of each failed run, most failures first.
-
-    ``runs`` are newest first; ``share`` counts failed runs with no known task too.
-    """
-    failed = [r for r in runs if r["state"] == "failed"]
-    counts = Counter(r.get("failed_task") for r in failed if r.get("failed_task"))
-    latest: dict[str, str] = {}
-    for r in failed:
-        latest.setdefault(r.get("failed_task") or "", r.get("run_id"))
+def failing_input(failed: dict[str, Any] | None) -> list[FailingTask]:
+    """The verdict's input from what ``failures`` returns (its top tasks)."""
     return [
-        FailingTask(task, n, n / len(failed), latest_run_id=latest[task])
-        for task, n in counts.most_common()
+        FailingTask(
+            t["task_id"],
+            t["failed_runs"],
+            round(t["share_pct"] / 100, 3),
+            t.get("streak_runs", 0),
+        )
+        for t in (failed or {}).get("failing_tasks") or []
+    ]
+
+
+def _in_streak(tasks: Sequence[FailingTask], streak: int) -> list[FailingTask]:
+    """The tasks behind the newest ``streak`` failed runs, with their share of those."""
+    return [
+        FailingTask(t.task_id, t.streak_runs, t.streak_runs / streak, t.streak_runs)
+        for t in tasks
+        if t.streak_runs
     ]
 
 
@@ -241,15 +216,15 @@ def verdict(
     summary: dict[str, Any],
     now: datetime,
     freshness: Freshness | None = None,
-    failing: Sequence[FailingTask] | None = None,
+    failing: Sequence[FailingTask] = (),
 ) -> dict[str, str]:
     """One sentence that says what the run health numbers mean.
 
-    ``runs`` are the finished runs in the window, newest first, each with ``run_id``,
-    ``state``, ``end`` and, optionally, ``failed_task``. ``summary`` is what
-    ``summarise`` returns for the same runs. ``freshness`` comes from the schedule
-    (#149, ``freshness_input``); without it, it is estimated from ``runs``. ``failing``
-    (#148, for the whole window) defaults to a stand-in worked out from ``runs``.
+    ``runs`` are the finished runs in the window, newest first, each with ``state`` and
+    ``end``. ``summary`` is what ``summarise`` returns for the same runs.
+    ``freshness`` comes from the schedule (#149, ``freshness_input``); without it there
+    is no "Stale" verdict. ``failing`` are the tasks behind the failed runs (#148,
+    ``failing_input``); without them the sentences name no task.
     The first rule that matches wins: not enough runs, broken, stale, flaky, last run
     failed, getting slower, healthy. Task names are wrapped in backticks; the UI
     shows them as code.
@@ -264,15 +239,10 @@ def verdict(
             f"a verdict needs at least {MIN_RUNS_FOR_VERDICT}.",
         }
 
-    window_failing = failing_tasks(runs) if failing is None else list(failing)
     streak = next((i for i, r in enumerate(runs) if r["state"] != "failed"), finished)
     if streak >= BROKEN_STREAK:
         broken = runs[:streak]
-        in_streak = failing_tasks(broken)
-        if not in_streak:  # no task per run: the window's tasks that failed in the streak
-            ids = {r["run_id"] for r in broken}
-            in_streak = [t for t in window_failing if t.latest_run_id in ids]
-        where = _in_task(in_streak)
+        where = _in_task(_in_streak(failing, streak))
         since = _utc(broken[-1]["end"])
         what = (
             f"all {streak} runs in the last {WINDOW_DAYS} days failed"
@@ -285,12 +255,11 @@ def verdict(
             "text": f"{what}{where}.",
         }
 
-    fresh = estimate_freshness(runs, now) if freshness is None else freshness
-    if fresh.stale and fresh.last_success and not fresh.no_schedule_reason:
+    fresh = freshness
+    if fresh and fresh.stale and fresh.last_success and not fresh.no_schedule_reason:
         text = f"last success {_ago(now - _utc(fresh.last_success))}"
         if fresh.expected_interval_seconds:
-            usually = "usually " if fresh.estimated else ""
-            text += f"; it {usually}runs {_every(fresh.expected_interval_seconds)}"
+            text += f"; it runs {_every(fresh.expected_interval_seconds)}"
         if fresh.is_paused:
             text += "; the DAG is paused"
         return {"kind": "stale", "label": "Stale", "text": f"{text}."}
@@ -303,7 +272,7 @@ def verdict(
             if one_in >= 2
             else f"fails {len(failed_at)} of {finished} runs"
         )
-        where = _in_task(window_failing)
+        where = _in_task(failing)
         followed = [i for i in failed_at if i > 0]
         recovered = sum(1 for i in followed if runs[i - 1]["state"] == "success")
         recovers = bool(followed) and recovered / len(followed) >= RECOVERS_SHARE
@@ -316,7 +285,7 @@ def verdict(
         return {"kind": "flaky", "label": "Flaky", "text": text}
 
     if streak == 1:
-        where = _in_task(failing_tasks(runs[:1]))
+        where = _in_task(_in_streak(failing, 1))
         before = finished - 1
         ok = sum(1 for r in runs[1:] if r["state"] == "success")
         rest = (
@@ -373,19 +342,94 @@ def describe(
     tasks_retried: int,
     now: datetime,
     fresh: dict[str, Any] | None = None,
+    failed: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``summarise`` plus the verdict and the run strip, from runs newest first.
 
-    Each run has ``run_id``, ``state``, ``start``, ``end`` and ``failed_task``.
-    ``fresh`` is the DAG's freshness from ``dagwick.freshness`` (None when unknown).
+    Each run has ``run_id``, ``state``, ``start``, ``end`` and ``failed_task`` (for
+    the strip). ``fresh`` is the DAG's freshness from ``dagwick.freshness`` and
+    ``failed`` what ``failures`` returns; either may be None when unknown.
     """
     summary = summarise(
         [(r["state"], r["start"], r["end"]) for r in runs], tasks_finished, tasks_retried, now
     )
     return {
         **summary,
-        "verdict": verdict(runs, summary, now, freshness=freshness_input(fresh)),
+        "verdict": verdict(
+            runs,
+            summary,
+            now,
+            freshness=freshness_input(fresh),
+            failing=failing_input(failed),
+        ),
         "strip": run_strip(runs),
+    }
+
+
+def failures(
+    runs: Iterable[tuple[str, str, datetime | None]],
+    failed_tasks: Iterable[tuple[str, str, int | None, int | None, datetime | None]],
+) -> dict[str, Any]:
+    """Which tasks make the DAG fail, and whether it is failing right now.
+
+    ``runs`` are ``(run_id, state, end_date)``, newest first. ``failed_tasks`` are
+    ``(run_id, task_id, map_index, try_number, end_date)`` for task instances that
+    ended ``failed`` (never ``upstream_failed``). Only failed runs in ``runs`` count.
+    A mapped task that fails in several map indexes still counts once per run.
+    """
+    runs = list(runs)
+    failed_runs = [run_id for run_id, state, _ in runs if state == "failed"]
+    failed_set = set(failed_runs)
+    streak_runs: list[str] = []
+    for run_id, state, _ in runs:
+        if state != "failed":
+            break
+        streak_runs.append(run_id)
+    streak_set = set(streak_runs)
+
+    tasks: dict[str, dict[str, Any]] = {}
+    for run_id, task_id, map_index, try_number, end in failed_tasks:
+        if run_id not in failed_set:
+            continue
+        t = tasks.setdefault(task_id, {"runs": set(), "latest": None})
+        t["runs"].add(run_id)
+        end = _utc(end)
+        latest = t["latest"]
+        if latest is None or (end is not None and (latest[0] is None or end > latest[0])):
+            t["latest"] = (end, run_id, map_index, try_number)
+
+    def entry(task_id: str, t: dict[str, Any]) -> dict[str, Any]:
+        end, run_id, map_index, try_number = t["latest"]
+        return {
+            "task_id": task_id,
+            "failed_runs": len(t["runs"]),
+            "share_pct": round(len(t["runs"]) / len(failed_runs) * 100, 1),
+            "streak_runs": len(t["runs"] & streak_set),
+            "last_failed": end.isoformat() if end else None,
+            "last_run_id": run_id,
+            "last_map_index": map_index if map_index is not None and map_index >= 0 else None,
+            "last_try_number": try_number,
+        }
+
+    def rank(e: dict[str, Any]) -> tuple[int, int, float, str]:
+        newest = tasks[e["task_id"]]["latest"][0]
+        return (
+            -e["failed_runs"],
+            -e["streak_runs"],
+            -(newest.timestamp() if newest else 0.0),
+            e["task_id"],
+        )
+
+    ranked = sorted((entry(task_id, t) for task_id, t in tasks.items()), key=rank)
+    since = _utc(runs[len(streak_runs) - 1][2]) if streak_runs else None
+    return {
+        "failing_tasks": ranked[:TOP_FAILING_TASKS],
+        "failing_tasks_total": len(ranked),
+        "failing_streak": (
+            {"runs": len(streak_runs), "since": since.isoformat() if since else None}
+            if streak_runs
+            else None
+        ),
     }
 
 
@@ -441,11 +485,24 @@ def success_rate(succeeded: int, failed: int) -> float | None:
     return round(succeeded / finished * 100, 1) if finished else None
 
 
+def _first_failed(
+    failed_tasks: Iterable[tuple[str, str, int | None, int | None, datetime | None]],
+) -> dict[str, str]:
+    """run_id -> the task that failed first in it, for the run strip's labels."""
+    first: dict[str, tuple[datetime | None, str]] = {}
+    for run_id, task_id, _, _, end in failed_tasks:
+        end = _utc(end)
+        seen = first.get(run_id)
+        if seen is None or (end is not None and (seen[0] is None or end < seen[0])):
+            first[run_id] = (end, task_id)
+    return {run_id: task_id for run_id, (_, task_id) in first.items()}
+
+
 def dag_health(dag_id: str, now: datetime | None = None) -> dict[str, Any]:
     from airflow.models.dagrun import DagRun
     from airflow.models.taskinstance import TaskInstance
     from airflow.utils.session import create_session
-    from sqlalchemy import case, func, select
+    from sqlalchemy import and_, case, func, select
 
     now = now or datetime.now(timezone.utc)
     since = now - timedelta(days=WINDOW_DAYS)
@@ -464,20 +521,6 @@ def dag_health(dag_id: str, now: datetime | None = None) -> dict[str, Any]:
             {"run_id": run_id, "state": _state(state), "start": start, "end": end}
             for run_id, state, start, end in rows
         ]
-        failed_ids = [r["run_id"] for r in runs if r["state"] == "failed"]
-        first_failed: dict[str, tuple[datetime | None, str]] = {}
-        if failed_ids:
-            for run_id, task_id, end in session.execute(
-                select(TaskInstance.run_id, TaskInstance.task_id, TaskInstance.end_date).where(
-                    TaskInstance.dag_id == dag_id,
-                    TaskInstance.run_id.in_(failed_ids),
-                    TaskInstance.state == "failed",
-                )
-            ).all():
-                seen = first_failed.get(run_id)
-                end = _utc(end)
-                if seen is None or (end is not None and (seen[0] is None or end < seen[0])):
-                    first_failed[run_id] = (end, task_id)
         tasks_finished, tasks_retried = session.execute(
             select(
                 func.count(),
@@ -488,10 +531,34 @@ def dag_health(dag_id: str, now: datetime | None = None) -> dict[str, Any]:
                 TaskInstance.end_date >= since,
             )
         ).one()
+        failed_tasks = session.execute(
+            select(
+                TaskInstance.run_id,
+                TaskInstance.task_id,
+                TaskInstance.map_index,
+                TaskInstance.try_number,
+                TaskInstance.end_date,
+            )
+            .join(
+                DagRun,
+                and_(DagRun.dag_id == TaskInstance.dag_id, DagRun.run_id == TaskInstance.run_id),
+            )
+            .where(
+                TaskInstance.dag_id == dag_id,
+                TaskInstance.state == "failed",
+                DagRun.state == "failed",
+                DagRun.end_date >= since,
+            )
+            .order_by(TaskInstance.end_date.desc())
+            .limit(MAX_FAILED_TASKS)
+        ).all()
+    failed = failures([(r["run_id"], r["state"], r["end"]) for r in runs], failed_tasks)
+    first_failed = _first_failed(failed_tasks)
     for r in runs:
-        r["failed_task"] = first_failed.get(r["run_id"], (None, None))[1]
+        r["failed_task"] = first_failed.get(r["run_id"])
     fresh = freshness(dag_id, now)
-    result = describe(runs, int(tasks_finished), int(tasks_retried), now, fresh)
+    result = describe(runs, int(tasks_finished), int(tasks_retried), now, fresh, failed)
+    result.update(failed)
     result["freshness"] = fresh
     return result
 
