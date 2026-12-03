@@ -24,6 +24,8 @@ export interface CheckResult {
   pack?: string;
   /** Why the check matters; set when the check needs work (older servers omit it). */
   why?: string;
+  /** The line of the DAG file to look at; set when the check needs work and the line is known. */
+  line?: number | null;
 }
 
 export interface ScoreReport {

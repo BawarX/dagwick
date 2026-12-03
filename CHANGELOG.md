@@ -18,6 +18,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The DAG tab shows where to look** (#102). Each check that needs work shows
+  the line of the DAG file next to its message ("line 14"), the same place
+  `dagwick check` reports. Score reports (the API and `dagwick check --json`)
+  carry it as `line` on each check. Check packs can set it with the new
+  optional `Finding(..., line=14)`; when they don't, Dagwick finds the line in
+  the stored source with `ast`, never running it. Additive: existing packs work
+  unchanged.
 - **Which tasks make a DAG fail** (#148). The Run health panel lists the top
   three tasks behind the failed runs of the last 30 days ("`load_orders`: 5 of
   6 failures"), when each last failed, and a link to the latest failed try's

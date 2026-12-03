@@ -192,6 +192,7 @@ html.dark .dagwick {
 .dagwick-check-body { flex: 1; min-width: 0; }
 .dagwick-check-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dagwick-check-title { font-weight: 600; }
+.dagwick-line { margin-left: 8px; font-size: 11px; color: var(--dagwick-muted); white-space: nowrap; }
 .dagwick-tag { font-size: 11px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--dagwick-border); color: var(--dagwick-muted); }
 .dagwick-tag--pack { border-style: dashed; }
 .dagwick-pts { margin-left: auto; font-size: 12px; color: var(--dagwick-muted); font-variant-numeric: tabular-nums; }
