@@ -7,7 +7,8 @@
 The checks run on the DAG as Airflow loaded it, which has no line numbers, so the
 place comes from the DAG file's source, read with ``ast`` (never run):
 
-- findings that name a line (``line 7: ...``) point at that line;
+- findings that name a line (``Finding.line``, or an item ``line 7: ...``) point at
+  that line;
 - findings about one task point at its ``task_id=`` or its ``@task`` function;
 - DAG settings point at the argument when it is there (``catchup=True``), else at
   the ``DAG(...)`` call or ``@dag`` decorator; ``default_args`` settings point at
@@ -257,6 +258,9 @@ def diagnostics(report: dict[str, Any], loc: Locator, fixable: dict[str, str]) -
         problem = PROBLEM.get(check_id, c["title"])
         if not c["items"] or check_id in WHOLE_FILE:
             line, col = _place(loc, check_id, dag_id)
+            given = c.get("line")
+            if isinstance(given, int) and given > 0 and given != line:
+                line, col = loc.line_start(given)  # the check named its line
             found.append(Diagnostic(line=line, col=col, message=c["message"], **common))
             continue
         for item in c["items"]:
