@@ -134,6 +134,12 @@ html.dark .dagwick {
 .dagwick-htile--pass .dagwick-htile-value { color: var(--dagwick-pass); }
 .dagwick-htile--warn .dagwick-htile-value { color: var(--dagwick-warn); }
 .dagwick-htile--fail .dagwick-htile-value { color: var(--dagwick-fail); }
+.dagwick-failing { margin: 12px 0 0; font-size: 13px; }
+.dagwick-failing-streak { margin: 0 0 6px; color: var(--dagwick-fail); font-weight: 600; }
+.dagwick-failing-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.dagwick-failing-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.dagwick-failing-list code { font-weight: 600; overflow-wrap: anywhere; }
+.dagwick-failing-list a { text-decoration: underline; text-underline-offset: 2px; }
 .dagwick-health-low { color: var(--dagwick-fail); }
 /* Equal columns: every card has the same width at any size; a short last row keeps that width. */
 .dagwick-cats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 16px 0; }
