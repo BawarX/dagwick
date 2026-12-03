@@ -12,6 +12,7 @@ import json
 import os
 import random
 from datetime import datetime, timedelta, timezone
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -466,7 +467,7 @@ def _sixty_tasks():
             groups[task_id] = group
             chain.append(task_id)
     chain.append("delete_cluster")
-    for prev, task_id in zip(chain, chain[1:], strict=False):
+    for prev, task_id in pairwise(chain):
         upstream[task_id] = {prev}
     upstream["create_cluster"] = set()
     side = [f"side_{i:02d}" for i in range(29)] + ["report_backfill", "fan_out", "wait_partner"]

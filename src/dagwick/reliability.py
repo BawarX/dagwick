@@ -43,7 +43,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import cached_property
-from itertools import accumulate
+from itertools import accumulate, pairwise
 from typing import Any
 
 TOP_TASKS = 3  # tasks named under the time lost, most first
@@ -872,7 +872,7 @@ def critical_path(
         between = _merged(  # retry_delay, then waiting to start again
             (done.seconds[3] or 0.0, again.seconds[2] or 0.0)
             for c in instances
-            for done, again in zip(c, c[1:], strict=False)
+            for done, again in pairwise(c)
         )
         gaps = _merged(
             [(t.seconds[2] or 0.0, _fired(t) or 0.0) for c in instances for t in c if deferred(t)]
