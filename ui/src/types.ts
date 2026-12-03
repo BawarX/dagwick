@@ -59,6 +59,9 @@ export interface RunHealth {
   last_state: string | null;
   last_end: string | null;
   truncated: boolean;
+  earlier_median_seconds: number | null;
+  verdict: Verdict;
+  strip: StripRun[];
   /** The tasks behind the failed runs, most failures first (top 3). */
   failing_tasks?: FailingTask[];
   /** How many distinct tasks failed in the window (may exceed ``failing_tasks.length``). */
@@ -67,6 +70,23 @@ export interface RunHealth {
   failing_streak?: FailingStreak | null;
   /** Missing on older servers; null when it could not be read. */
   freshness?: Freshness | null;
+}
+
+export type VerdictKind = "not_enough" | "healthy" | "flaky" | "broken" | "stale" | "failed" | "slower";
+
+/** One line that says what the run health numbers mean; task names are in `backticks`. */
+export interface Verdict {
+  kind: VerdictKind;
+  label: string;
+  text: string;
+}
+
+/** One square of the run strip: a finished run in the window, oldest first. */
+export interface StripRun {
+  run_id: string;
+  state: string;
+  end: string | null;
+  failed_task: string | null;
 }
 
 /** A task that ended ``failed`` (not ``upstream_failed``) in failed runs of the window. */

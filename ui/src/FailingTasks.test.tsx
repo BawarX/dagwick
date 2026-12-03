@@ -36,6 +36,9 @@ const health = (over: Partial<RunHealth> = {}): RunHealth => ({
   failing_tasks: [task(), task({ task_id: "extract_api", failed_runs: 1, streak_runs: 0, last_failed: "2026-11-20T12:00:00Z" })],
   failing_tasks_total: 2,
   failing_streak: { runs: 4, since: "2026-11-24T12:00:00Z" },
+  earlier_median_seconds: null,
+  verdict: { kind: "broken", label: "Broken since 24 Nov", text: "the last 4 runs failed in `load_orders`." },
+  strip: [],
   ...over,
 });
 

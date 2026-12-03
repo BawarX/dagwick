@@ -1,7 +1,7 @@
 import { fetchHealth, useLoad } from "./api";
-import { AirflowLink } from "./components";
+import { AirflowLink, runPath } from "./components";
 import { FreshnessLine } from "./Freshness";
-import type { FailingStreak, FailingTask, RunHealth as Health } from "./types";
+import type { FailingStreak, FailingTask, RunHealth as Health, StripRun, Verdict, VerdictKind } from "./types";
 
 export function duration(seconds: number): string {
   if (seconds < 60) return `${Math.round(seconds)} s`;
@@ -29,6 +29,66 @@ export function RunHealth({ dagId }: { dagId: string }) {
   if (error) return null;
   if (!data) return null;
   return <HealthPanel health={data} dagId={dagId} />;
+}
+
+const TONE: Record<VerdictKind, "pass" | "warn" | "fail" | "muted"> = {
+  healthy: "pass",
+  flaky: "warn",
+  slower: "warn",
+  stale: "warn",
+  failed: "fail",
+  broken: "fail",
+  not_enough: "muted",
+};
+
+/** Text with `task names` in backticks, shown as code. */
+export function withCode(text: string) {
+  return text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
+}
+
+export function VerdictLine({ verdict }: { verdict: Verdict }) {
+  return (
+    <p className={`dagwick-verdict dagwick-verdict--${TONE[verdict.kind] ?? "muted"}`}>
+      <strong>{verdict.label}:</strong> {withCode(verdict.text)}
+    </p>
+  );
+}
+
+/** What a square says to screen readers and on hover: the state is never colour alone. */
+export function runLabel(run: StripRun, now?: number): string {
+  const state = run.state === "failed" && run.failed_task ? `failed in ${run.failed_task}` : run.state;
+  return `${run.run_id}: ${state}${run.end ? `, ${ago(run.end, now)}` : ""}`;
+}
+
+export function RunStrip({ runs, total, dagId, now }: { runs: StripRun[]; total: number; dagId: string; now?: number }) {
+  if (!runs.length) return null;
+  const caption = runs.length < total ? `Last ${runs.length} of ${total} runs` : `${runs.length} runs`;
+  return (
+    <div className="dagwick-strip-wrap">
+      <ol className="dagwick-strip" aria-label={`${caption}, oldest to newest`}>
+        {runs.map((r) => {
+          const label = runLabel(r, now);
+          return (
+            <li key={r.run_id}>
+              <AirflowLink
+                to={runPath(dagId, r.run_id)}
+                className={`dagwick-run dagwick-run--${r.state === "failed" ? "failed" : r.state === "success" ? "success" : "other"}`}
+                title={label}
+                aria-label={label}
+              >
+                {null}
+              </AirflowLink>
+            </li>
+          );
+        })}
+      </ol>
+      <div className="dagwick-strip-ends dagwick-muted" aria-hidden="true">
+        <span>oldest</span>
+        <span>{caption}</span>
+        <span>newest</span>
+      </div>
+    </div>
+  );
 }
 
 /** Airflow UI path to a task instance's log (its page opens on Logs), for the given try. */
@@ -60,11 +120,17 @@ export function HealthPanel({ health, now, dagId }: { health: Health; now?: numb
         <span className="dagwick-side-title">Run health</span>
         <span className="dagwick-muted">last {h.window_days} days · not part of the score</span>
       </div>
-      {h.freshness && <FreshnessLine freshness={h.freshness} />}
       {h.runs === 0 ? (
-        <p className="dagwick-muted dagwick-health-empty">No finished runs in the last {h.window_days} days.</p>
+        <>
+          {h.freshness && <FreshnessLine freshness={h.freshness} />}
+          <p className="dagwick-muted dagwick-health-empty">No finished runs in the last {h.window_days} days.</p>
+        </>
       ) : (
-        <div className="dagwick-cats">
+        <>
+          {h.verdict && <VerdictLine verdict={h.verdict} />}
+          {h.strip && dagId && <RunStrip runs={h.strip} total={h.runs} dagId={dagId} now={now} />}
+          {h.freshness && <FreshnessLine freshness={h.freshness} />}
+          <div className="dagwick-cats">
           <Tile
             label="Runs succeeded"
             value={`${h.success_rate}%`}
@@ -89,7 +155,8 @@ export function HealthPanel({ health, now, dagId }: { health: Health; now?: numb
             sub={h.last_end ? ago(h.last_end, now) : ""}
             tone={h.last_state === "failed" ? "fail" : h.last_state === "success" ? "pass" : undefined}
           />
-        </div>
+          </div>
+        </>
       )}
       {h.runs > 0 && <FailingTasks health={h} dagId={dagId} now={now} />}
     </section>
