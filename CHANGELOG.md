@@ -68,6 +68,17 @@ All notable changes to this project are documented here. The format follows
   branches of plum blossom reach in from the bottom corners. Drawn behind
   Airflow's page, it shows by itself on its dates, can be applied from the
   **Themes** tab, and stands still for viewers who prefer reduced motion.
+- **Run health verdict and run strip** (#151). The run health panel now opens
+  with one sentence that says what the numbers mean: *Healthy*, *Flaky*
+  (fails about 1 run in N, mostly in one task, recovers on the next run, or
+  tasks that keep needing a retry), *Broken since <date>* (the last runs
+  failed, in which task), *Stale* (no success for two usual gaps between
+  runs), *Last run failed*, *Getting slower*, or *Not enough runs*. Below it,
+  a strip of the newest 90 runs in the window, oldest to newest, one square
+  per run: coloured by state, taller when it failed, each a link to the run
+  in Airflow with its state and failing task in the label. The tiles stay
+  below as the detail. `/dagwick/api/health` returns the new `verdict`,
+  `strip` and `earlier_median_seconds` fields.
 - **Is the data fresh?** (#149). Run health compares the last successful run
   with the schedule ("Stale: last success 3 days ago; it runs daily") and
   counts missed runs: expected runs that never started or never finished, for
