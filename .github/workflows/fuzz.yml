@@ -66,6 +66,10 @@ jobs:
           language: python
           sanitizer: address
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          # The bad-build check (runs each target to catch a broken C/C++ build)
+          # took ~3.5 of the ~8 minutes on PRs. Python targets gain little from
+          # it, and a broken target still fails in run_fuzzers.
+          bad-build-check: false
 
       - uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
