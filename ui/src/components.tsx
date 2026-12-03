@@ -153,10 +153,9 @@ export function MiniRing({ score, grade }: { score: number; grade: Grade }) {
 
 type LinkComponent = ComponentType<{ to: string; className?: string; children: ReactNode }>;
 
-/** In-app link using Airflow's router when available (no full page reload). */
-export function DagLink({ dagId, children, className }: { dagId: string; children: ReactNode; className?: string }) {
+/** In-app link to an Airflow UI path (``/dags/...``) using Airflow's router when available (no full page reload). */
+export function AirflowLink({ to, children, className }: { to: string; children: ReactNode; className?: string }) {
   const Link = (globalThis as { ReactRouterDOM?: { Link?: LinkComponent } }).ReactRouterDOM?.Link;
-  const to = `/dags/${encodeURIComponent(dagId)}/plugin/${DAG_TAB_ROUTE}`;
   if (Link)
     return (
       <Link to={to} className={className}>
@@ -167,6 +166,14 @@ export function DagLink({ dagId, children, className }: { dagId: string; childre
     <a href={new URL(to.slice(1), document.baseURI).href} className={className}>
       {children}
     </a>
+  );
+}
+
+export function DagLink({ dagId, children, className }: { dagId: string; children: ReactNode; className?: string }) {
+  return (
+    <AirflowLink to={`/dags/${encodeURIComponent(dagId)}/plugin/${DAG_TAB_ROUTE}`} className={className}>
+      {children}
+    </AirflowLink>
   );
 }
 
